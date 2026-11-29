@@ -7,6 +7,8 @@ const STALE_AFTER = 5 * 60;
 // The percent of a robot vacuum part's life left at which its card says to replace or clean it.
 const PART_LOW = 15;
 const SQUARE_FEET = 10.7639; // in a square meter, as a vacuum reports the area it's cleaned
+const LITTER_CONFIRM_MS = 5000; // how long Reset drawer waits for its second press
+const LITTER_SAID_MS = 30000; // how long a litter box's card says what came of a command
 const RANGES = [
   { label: "6 h", hours: 6 },
   { label: "24 h", hours: 24 },
@@ -71,7 +73,12 @@ const LABEL_SPOTS = [[0.5, 0.5], [0.5, 0.25], [0.5, 0.75], [0.25, 0.5], [0.75, 0
  * name it came by (its `name` then its room's and that), its card its room's.
  * @typedef {Sensor & {latest: Reading | null, card: HTMLElement, slot: number, pattern: number[], label: string}} Room
  */
-/** @typedef {{name: string, where: string | null, latest: LitterBoxState | null, card: HTMLElement}} LitterBox */
+/**
+ * A litter box: its latest state, its card, and while a command to its robot is on its way, busy, and after it, what
+ * came of it, for a while.
+ * @typedef {{name: string, where: string | null, latest: LitterBoxState | null, card: HTMLElement, busy?: boolean,
+ *   said?: {text: string, error: boolean} | null, saidTimer?: number}} LitterBox
+ */
 /** @typedef {Vacuum & {card: HTMLElement}} VacuumCard */
 /** @typedef {[number, number, number | null]} HistoryPoint a bucket's time, temperature in °C and humidity */
 /**
@@ -164,7 +171,8 @@ const LABEL_SPOTS = [[0.5, 0.5], [0.5, 0.25], [0.5, 0.75], [0.25, 0.5], [0.75, 0
 /** @typedef {"plan" | "3d" | "model"} MapView */
 /**
  * @typedef {{
- *   sensors: Room[], hideSimulated: boolean, litterBoxes: LitterBox[], vacuums: VacuumCard[], areas: Area[],
+ *   sensors: Room[], hideSimulated: boolean, litterBoxes: LitterBox[], litterCommands: boolean, vacuums: VacuumCard[],
+ *   areas: Area[],
  *   details: Details | null, wall: number | null, hours: number, history: HistoryData | null, charts: Chart[],
  *   historyRequest: number, map: HouseMap, mapView: MapView, mapAngle: number, mapFull: boolean, mapTilt: number,
  *   mapFocus: string | null, modelCut: string, modelTrees: boolean, modelSeason: Season,
@@ -183,6 +191,7 @@ const state = {
   // [{name, where, latest, card}]: the litter boxes that name a Litter-Robot, in house order, where each is, and its
   // latest state, or null before the first
   litterBoxes: [],
+  litterCommands: false, // whether the server sends the litter boxes' robots commands (signed in to Whisker)
   vacuums: [], // [{id, name, state, battery, ts, error, card}]: what each robot vacuum is doing, if the server has any
   areas: [], // [{name, floor, plan, part_of}]: parts of the house with no sensor
   details: null, // the doors, windows, roof, yard and more for the detailed view (housemon/details.py), if any
@@ -532,6 +541,27 @@ function hiddenLitterBox(box) {
 
 /** @param {LitterBox} box */
 function litterBoxCard(box) {
+  const clean = el("button", { type: "button", class: "toggle" }, "Clean now");
+  clean.addEventListener("click", () => litterCommand(box, "clean"));
+  // Reset drawer asks again first, since it forgets the drawer's count, and forgets it was asked a few seconds on
+  const reset = el("button", { type: "button", class: "toggle" }, "Reset drawer");
+  /** @type {number | undefined} */
+  let armed;
+  const disarm = () => {
+    clearTimeout(armed);
+    armed = undefined;
+    reset.textContent = "Reset drawer";
+  };
+  reset.addEventListener("click", () => {
+    if (armed !== undefined) {
+      disarm();
+      litterCommand(box, "reset-drawer");
+    } else {
+      reset.textContent = "Sure? Reset";
+      armed = setTimeout(disarm, LITTER_CONFIRM_MS);
+    }
+  });
+  reset.addEventListener("blur", disarm);
   box.card = el(
     "article",
     { class: "room litter-box" },
@@ -543,8 +573,38 @@ function litterBoxCard(box) {
     el("p", { class: "meta updated-at" }),
     el("p", { class: "meta device" }),
     el("p", { class: "stale", hidden: "" }, el("span", { class: "icon", "aria-hidden": "true" }, "⚠"), el("span")),
+    el("div", { class: "litter-actions", hidden: "" }, clean, reset),
+    el("p", { class: "meta said", role: "status" }),
   );
   return box.card;
+}
+
+// Has a litter box's robot clean now ("clean") or count its drawer as emptied ("reset-drawer"), through the server,
+// and says on its card what came of it. The robot's new state comes as the server polls it again just after.
+/** @param {LitterBox} box @param {string} action */
+async function litterCommand(box, action) {
+  box.busy = true;
+  box.said = { text: "Sending…", error: false };
+  clearTimeout(box.saidTimer);
+  updateLitterBoxes(Date.now() / 1000);
+  try {
+    const response = await fetch("api/litter-box", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ box: box.name, action }),
+    });
+    /** @type {{done?: string, error?: string}} */
+    const answer = await response.json().catch(() => ({}));
+    box.said = response.ok && answer.done
+      ? { text: `${answer.done}.`, error: false }
+      : { text: answer.error || `Couldn't: the house monitor answered ${response.status}.`, error: true };
+  } catch {
+    box.said = { text: "Couldn't reach the house monitor.", error: true };
+  }
+  box.busy = false;
+  box.saidTimer = setTimeout(() => {
+    box.said = null;
+    updateLitterBoxes(Date.now() / 1000);
+  }, LITTER_SAID_MS);
+  updateLitterBoxes(Date.now() / 1000);
 }
 
 // Each litter box's card: its status, with a warning sign when it needs seeing to, how full its drawer is, in words
@@ -555,10 +615,21 @@ function updateLitterBoxes(now) {
     const card = box.card;
     const litter = box.latest;
     card.hidden = hiddenLitterBox(box);
-    const [icon, text, drawer, gauge, cycles, updatedAt, device, stale] = /** @type {HTMLElement[]} */ (
-      [".status .icon", ".status .text", ".drawer", ".gauge", ".cycles", ".updated-at", ".device", ".stale"]
+    const [icon, text, drawer, gauge, cycles, updatedAt, device, stale, actions, said] = /** @type {HTMLElement[]} */ (
+      [".status .icon", ".status .text", ".drawer", ".gauge", ".cycles", ".updated-at", ".device", ".stale", ".litter-actions", ".said"]
         .map((s) => card.querySelector(s))
     );
+    // Its robot's buttons, where the server can send it commands and its state is the robot's, not made up
+    actions.hidden = !(state.litterCommands && litter && !litter.simulated);
+    const offline = litter?.status === "OFFLINE";
+    for (const button of actions.querySelectorAll("button")) {
+      button.disabled = Boolean(box.busy) || offline;
+      button.title = offline ? `${box.name} is offline` : "";
+    }
+    said.hidden = !box.said;
+    said.replaceChildren(...(box.said
+      ? [...(box.said.error ? [el("span", { class: "icon", "aria-hidden": "true" }, "⚠ ")] : []), box.said.text]
+      : []));
     if (!litter) {
       text.textContent = "No state yet";
       continue;
@@ -2245,6 +2316,7 @@ async function loadSensors() {
     sensors: state.sensors, areas: state.areas = [], details: state.details = null, wall: state.wall = null,
     vacuums: state.vacuums = [],
   } = /** @type {House & {sensors: Room[], vacuums: VacuumCard[]}} */ (house));
+  state.litterCommands = Boolean(house.litter_commands);
   state.litterBoxes = Object.entries(house.litter_boxes ?? {}).map(([name, latest]) => {
     return /** @type {LitterBox} */ ({
       name, where: state.details?.fixtures.find((f) => f.name === name)?.room ?? null, latest,

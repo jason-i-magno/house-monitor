@@ -227,6 +227,7 @@ def main(argv: list[str] | None = None) -> None:
     args.manual.parent.mkdir(parents=True, exist_ok=True)
     home_manual = manual.Manual(args.manual)
     assistant, assistant_problem = manual.assistant_from_environment(args.anthropic)
+    robots = whisker.WhiskerSource(whisker.Account(args.whisker), litter_robots) if with_whisker else None
     server = HouseServer(
         (args.host, args.port),
         hub,
@@ -241,6 +242,7 @@ def main(argv: list[str] | None = None) -> None:
         assistant=assistant,
         assistant_problem=assistant_problem,
         allowed_hosts=args.allow_host,
+        litter=robots,
     )
     stop = threading.Event()
     collectors = [threading.Thread(target=source.run, args=(hub.publish, stop), name="collector", daemon=True)]
@@ -253,8 +255,7 @@ def main(argv: list[str] | None = None) -> None:
     if signed_in:
         poller = ecobee.EcobeeSource(ecobee.Account(args.ecobee), ecobee_rooms, weather=ecobee_weather)
         collectors.append(threading.Thread(target=poller.run, args=(publish_ecobee, stop), name="ecobee", daemon=True))
-    if with_whisker:
-        robots = whisker.WhiskerSource(whisker.Account(args.whisker), litter_robots)
+    if robots is not None:
         collectors.append(threading.Thread(target=robots.run, args=(hub.publish, stop), name="whisker", daemon=True))
     # Signed in to MOVAhome, each vacuum shows by the name the house file gives it, if it gives one.
     def vacuum_names() -> dict[str, str]:

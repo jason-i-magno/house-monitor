@@ -17,6 +17,21 @@ from housemon.readings import Area, LitterBox, Plan, Reading, Sensor, Vacuum
 from housemon.server import HouseServer, house_json
 from housemon.example_house import HOUSE
 from housemon.store import Store
+from housemon.whisker import SignInNeeded, WhiskerError
+
+
+class FakeLitter:
+    """Stands in for whisker.WhiskerSource's act: records what it's asked, and does it, or raises `error`."""
+
+    def __init__(self, error: Exception | None = None):
+        self.error = error
+        self.calls: list[tuple[str, str]] = []
+
+    def act(self, box: str, action: str) -> str:
+        self.calls.append((box, action))
+        if self.error:
+            raise self.error
+        return "Started a clean cycle"
 
 
 class ServerTest(unittest.TestCase):
@@ -185,6 +200,43 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(json.loads(self.get("/api/garden")[2]), {"beds": {}})  # nothing refused was saved
         own = {"Origin": f"http://127.0.0.1:{self.server.server_port}"}
         self.assertEqual(self.request("PUT", "/api/garden", body, own)[0], 200)
+
+    def test_litter_box_commands_go_to_its_robot(self):
+        command = json.dumps({"box": "Litter box", "action": "clean"}).encode()
+        self.assertEqual(self.request("POST", "/api/litter-box", command, {})[0], 404)  # not signed in to Whisker
+        self.assertFalse(json.loads(self.get("/api/sensors")[2])["litter_commands"])
+        self.server.litter = litter = FakeLitter()
+        self.assertTrue(json.loads(self.get("/api/sensors")[2])["litter_commands"])
+        status, body = self.request("POST", "/api/litter-box", command, {})
+        self.assertEqual((status, json.loads(body)), (200, {"done": "Started a clean cycle"}))
+        self.assertEqual(litter.calls, [("Litter box", "clean")])
+
+    def test_litter_box_commands_refuse_other_sites_and_forms(self):
+        self.server.litter = litter = FakeLitter()
+        command = json.dumps({"box": "Litter box", "action": "clean"}).encode()
+        for headers, status in [({"Origin": "https://evil.example"}, 403), ({"Host": "evil.example"}, 403), ({"Content-Type": "text/plain"}, 415)]:
+            with self.subTest(headers=headers):
+                self.assertEqual(self.request("POST", "/api/litter-box", command, headers)[0], status)
+        self.assertEqual(litter.calls, [])
+
+    def test_a_litter_box_command_that_fails_says_why(self):
+        command = json.dumps({"box": "Litter box", "action": "clean"}).encode()
+        for error, status, said in [
+            (LookupError("no litter box 'Litter box' names a Litter-Robot"), 404, "names a Litter-Robot"),
+            (ValueError("no action 'clean'"), 400, "no action"),
+            (WhiskerError("Litter box is offline"), 502, "Couldn't: Litter box is offline."),
+            (SignInNeeded("Whisker no longer takes the saved sign-in"), 502, "--whisker-sign-in"),
+            (OSError("network is down"), 502, "network is down"),
+        ]:
+            with self.subTest(error=error):
+                self.server.litter = FakeLitter(error)
+                status_got, body = self.request("POST", "/api/litter-box", command, {})
+                self.assertEqual(status_got, status)
+                self.assertIn(said, json.loads(body)["error"])
+        self.server.litter = FakeLitter()
+        for body in (b"[]", b"not json", json.dumps({"box": "Litter box"}).encode()):
+            with self.subTest(body=body):
+                self.assertEqual(self.request("POST", "/api/litter-box", body, {})[0], 400)
 
     def request(self, method: str, path: str, body: bytes | None, headers: dict[str, str]) -> tuple[int, bytes]:
         conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)

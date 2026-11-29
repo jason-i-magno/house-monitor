@@ -5,13 +5,14 @@ its app does, with the account's email and password, as Home Assistant's
 Litter-Robot integration does through pylitterbot. Whisker's accounts are kept
 by Amazon Cognito, which checks a password by SRP, so the password itself
 never leaves this computer, only a proof of it, and asks for a code from a
-second factor if the account has one. It only reads. It keeps the refresh
-token sign-in gives, in a file of its own (data/whisker.json unless told
+second factor if the account has one. It keeps the refresh token sign-in gives, in a file of its own (data/whisker.json unless told
 otherwise), never the password, and polls the account's robots every two
 minutes. A litter box in the house file names the robot that's it by the name
 the Whisker app shows; its state is its status (ready, cleaning, its drawer
 full, a fault), how many clean cycles it's run since its waste drawer was
 emptied, and how full that drawer is, which the robot estimates from them.
+It can send a robot two of the Whisker app's commands too, as the page's
+buttons ask: to clean now, and to count its drawer as emptied.
 """
 
 import base64
@@ -27,6 +28,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from urllib.error import HTTPError, URLError
+from urllib.parse import quote
 from urllib.request import OpenerDirector, Request, build_opener
 
 from .polling import poll_gently
@@ -40,6 +42,7 @@ API = "https://v2.api.whisker.iothings.site"
 API_KEY = "p7ndMoj61npRZP5CVz9v4Uj0bG769xy6758QRBPb"
 TIMEOUT = 30.0  # seconds, for each request
 POLL = 120.0  # seconds between polls: a clean cycle takes two or three, after a wait of 3 to 15
+RECHECK = (3.0, 20.0)  # seconds after a command to poll again, so what it did shows without waiting for the next poll
 AGENT = "housemon"
 # Cycles a Litter-Robot 3 is still sure it has left before its drawer is full, unless its status says fewer, as
 # pylitterbot reckons them
@@ -236,6 +239,7 @@ class Account:
         self.opener = opener or build_opener()
         self.tokens: dict | None = None
         self.mtime = None
+        self.lock = threading.Lock()
 
     def save(self, tokens: dict) -> None:
         """Keep the tokens, readable only by their owner, replacing the file whole."""
@@ -276,31 +280,80 @@ class Account:
         self.save(fresh)
         return fresh
 
+    def _api(self, method: str, path: str, body: dict | None = None, what: str = "the request"):
+        """Sends a request to Whisker's API, under the account's user, as its app does, and gives its answer, or None
+        for an empty one, refreshing the id token first when it's expired or about to, or when Whisker says it has.
+        One at a time, as the poller's thread and the server's, sending a command, share the account."""
+        with self.lock:
+            tokens = self._load()
+            if not tokens.get("id_token") or tokens.get("expires_at", 0) < time.time() + 60:
+                tokens = self._refresh()
+            for attempt in (1, 2):
+                headers = {"Authorization": f"Bearer {tokens['id_token']}", "x-api-key": API_KEY, "User-Agent": AGENT}
+                if body is not None:
+                    headers["Content-Type"] = "application/json"
+                request = Request(
+                    f"{API}/users/{user_id(tokens['id_token'])}/{path}",
+                    data=None if body is None else json.dumps(body).encode(),
+                    headers=headers,
+                    method=method,
+                )
+                try:
+                    with self.opener.open(request, timeout=TIMEOUT) as response:
+                        raw = response.read()
+                except HTTPError as e:
+                    said = _said(e)
+                    e.close()
+                    if e.code in (401, 403) and attempt == 1:
+                        tokens = self._refresh()
+                        continue
+                    if e.code in (401, 403):
+                        raise SignInNeeded("Whisker no longer takes the saved sign-in") from None
+                    raise WhiskerError(f"Whisker answered {e.code} to {what}" + (f": {said}" if said else "")) from None
+                try:
+                    return json.loads(raw) if raw.strip() else None
+                except ValueError:
+                    raise WhiskerError(f"Whisker's answer to {what} isn't JSON") from None
+            raise WhiskerError("Whisker kept saying the token had expired")
+
     def robots(self) -> list[dict]:
-        """The account's Litter-Robot 3s, as Whisker's API gives them, refreshing the id token first when it's expired
-        or about to, or when Whisker says it has."""
-        tokens = self._load()
-        if not tokens.get("id_token") or tokens.get("expires_at", 0) < time.time() + 60:
-            tokens = self._refresh()
-        for attempt in (1, 2):
-            request = Request(
-                f"{API}/users/{user_id(tokens['id_token'])}/robots",
-                headers={"Authorization": f"Bearer {tokens['id_token']}", "x-api-key": API_KEY, "User-Agent": AGENT},
-            )
-            try:
-                with self.opener.open(request, timeout=TIMEOUT) as response:
-                    robots = json.load(response)
-            except HTTPError as e:
-                e.close()
-                if e.code in (401, 403) and attempt == 1:
-                    tokens = self._refresh()
-                    continue
-                if e.code in (401, 403):
-                    raise SignInNeeded("Whisker no longer takes the saved sign-in") from None
-                raise WhiskerError(f"Whisker's robots endpoint answered {e.code}") from None
-            # one with no serial isn't set up, as pylitterbot leaves those out
-            return [r for r in robots if isinstance(r, dict) and r.get("litterRobotSerial")] if isinstance(robots, list) else []
-        raise WhiskerError("Whisker kept saying the token had expired")
+        """The account's Litter-Robot 3s, as Whisker's API gives them."""
+        robots = self._api("GET", "robots", what="its robots")
+        # one with no serial isn't set up, as pylitterbot leaves those out
+        return [r for r in robots if isinstance(r, dict) and r.get("litterRobotSerial")] if isinstance(robots, list) else []
+
+    def command(self, robot: str, command: str) -> None:
+        """Sends the robot with the id `robot` one of a Litter-Robot 3's commands, as pylitterbot's LitterBoxCommand
+        has them, as "C" to clean now."""
+        self._api("POST", f"robots/{quote(robot, safe='')}/dispatch-commands", {"command": f"<{command}"}, what="the command")
+
+    def change(self, robot: str, fields: dict) -> None:
+        """Changes the robot with the id `robot`: its fields as Whisker's API names them, as its cycle count."""
+        self._api("PATCH", f"robots/{quote(robot, safe='')}", fields, what="the change")
+
+
+def _said(error: HTTPError) -> str:
+    """What Whisker said of an error, if it said anything: as {"type": "InvalidCommandException", "developerMessage":
+    ...} when it won't take a command."""
+    try:
+        answer = json.loads(error.read() or b"{}")
+    except (ValueError, OSError):
+        return ""
+    if not isinstance(answer, dict):
+        return ""
+    return str(answer.get("developerMessage") or answer.get("message") or "")[:200]
+
+
+def _online(robot: dict) -> bool:
+    """Whether a robot has power and its connection."""
+    return robot.get("powerStatus", "NC") != "NC" and robot.get("unitStatus") != "OFFLINE"
+
+
+def _capacity(robot: dict, left: int) -> int:
+    """The cycles a robot's drawer holds, as it estimates, or as its cycles so far and the `left` it's sure it still
+    has, when its status has said that's fewer than LEFT, as pylitterbot's cycle_capacity reckons it."""
+    cycles, capacity = _count(robot.get("cycleCount")), _count(robot.get("cycleCapacity"), 30)
+    return cycles + left if left < LEFT else max(capacity, cycles + left)
 
 
 def _count(value, default: int = 0) -> int:
@@ -334,21 +387,25 @@ class WhiskerSource:
         self.warn = warn or (lambda message: print(f"whisker: {message}", file=sys.stderr, flush=True))
         self.unmatched: set[str] = set()  # the names warned about, casefolded
         self.left: dict[str, int] = {}  # by robot id: the cycles each is sure it has left, as its statuses have said
+        self.lock = threading.RLock()  # over those, as the polls after a command come on a thread of their own
+        self.recheck = RECHECK
+        self.publish: Callable[[LitterBox], None] | None = None  # run's, for the polls after a command
+        self.stop: threading.Event | None = None
 
     def state(self, robot: dict, name: str, now: float) -> LitterBox:
         """A robot's state as the litter box `name`. Its drawer is as full as its cycles are of the capacity it
         estimates, or fuller once its status says it has only a few cycles left, until it's next ready, as the
         Whisker app has it."""
-        online = robot.get("powerStatus", "NC") != "NC" and robot.get("unitStatus") != "OFFLINE"
-        status = str(robot.get("unitStatus") or "") if online else "OFFLINE"
-        cycles, capacity = _count(robot.get("cycleCount")), _count(robot.get("cycleCapacity"), 30)
+        status = str(robot.get("unitStatus") or "") if _online(robot) else "OFFLINE"
+        cycles = _count(robot.get("cycleCount"))
         key = str(robot.get("litterRobotId", name))
         least = LEFT_BY_STATUS.get(status, LEFT)
-        left = self.left.get(key, LEFT)
-        if status == "RDY" or least < left:
-            left = least
-        self.left[key] = left
-        capacity = cycles + left if left < LEFT else max(capacity, cycles + left)
+        with self.lock:
+            left = self.left.get(key, LEFT)
+            if status == "RDY" or least < left:
+                left = least
+            self.left[key] = left
+        capacity = _capacity(robot, left)
         drawer = 100.0 if capacity <= 0 else round(min(cycles / capacity, 1) * 100, 1)
         return LitterBox(name, now, status, cycles, drawer, seen=_seen(robot.get("lastSeen")))
 
@@ -357,6 +414,10 @@ class WhiskerSource:
         if not names:
             return []
         robots = self.account.robots()
+        with self.lock:
+            return self._states(robots, names, now)
+
+    def _states(self, robots: list[dict], names: dict[str, str], now: float) -> list[LitterBox]:
         boxes = {name.casefold(): box for name, box in names.items()}
         states = [
             self.state(r, boxes[str(r.get("litterRobotNickname", "")).casefold()], now)
@@ -373,10 +434,61 @@ class WhiskerSource:
         self.unmatched = {name.casefold() for name in missing}
         return states
 
+    def act(self, box: str, action: str) -> str:
+        """Has the Litter-Robot that's the litter box `box` clean now ("clean") or count its drawer as emptied
+        ("reset-drawer"), as the Whisker app's buttons do, and says what it did; then polls again soon after
+        (`recheck`), so what the robot does shows. Raises ValueError for another action, LookupError for a box no
+        robot is, and WhiskerError if the robot's offline or Whisker won't."""
+        if action not in ("clean", "reset-drawer"):
+            raise ValueError(f"no action {action!r}: it's clean or reset-drawer")
+        name = next((name for name, named in self.boxes().items() if named == box), None)
+        if name is None:
+            raise LookupError(f"no litter box {box!r} names a Litter-Robot")
+        robot = next((r for r in self.account.robots() if str(r.get("litterRobotNickname", "")).casefold() == name.casefold()), None)
+        if robot is None:
+            raise WhiskerError(f"the account has no Litter-Robot named {name!r}")
+        if not _online(robot):
+            raise WhiskerError(f"{box} is offline")
+        key = str(robot.get("litterRobotId", ""))
+        if action == "clean":
+            self.account.command(key, "C")
+            done = "Started a clean cycle"
+        else:
+            # Counted from zero again, its capacity kept as it's estimated it, as pylitterbot's reset_waste_drawer does
+            with self.lock:
+                left = self.left.get(key, LEFT)
+            self.account.change(key, {"cycleCount": 0, "cycleCapacity": _capacity(robot, left), "cyclesAfterDrawerFull": 0})
+            with self.lock:
+                self.left[key] = LEFT
+            done = "Reset the drawer to empty"
+        self.poll_soon()
+        return done
+
+    def poll_soon(self) -> None:
+        """Polls again after each of `recheck`'s seconds, on a thread of its own, publishing as run does."""
+        publish, stop = self.publish, self.stop
+        if publish is None or stop is None:
+            return
+
+        def again() -> None:
+            waited = 0.0
+            for at in self.recheck:
+                if stop.wait(max(at - waited, 0)):
+                    return
+                waited = at
+                try:
+                    for state in self.poll(time.time()):
+                        publish(state)
+                except (WhiskerError, URLError, OSError, ValueError) as e:
+                    print(f"whisker: after the command, couldn't get its robots: {e}", file=sys.stderr, flush=True)
+
+        threading.Thread(target=again, name="whisker-again", daemon=True).start()
+
     def run(self, publish: Callable[[LitterBox], None], stop: threading.Event) -> None:
         """Call publish(state) for each litter box every poll until stop is set, gently (polling.py): backing off
         while polls fail, as in a network outage, and waiting while the sign-in has lapsed until it's signed in again,
         so neither stops the rest of the house."""
+        self.publish, self.stop = publish, stop
         poll_gently(
             self.poll, publish, stop, self.interval,
             sign_in=self.account.path, lapsed=SignInNeeded, failed=(WhiskerError, URLError, OSError, ValueError),

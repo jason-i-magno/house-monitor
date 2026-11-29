@@ -4,7 +4,7 @@
 
 Live temperature and humidity for every room, in a web app you run at home.
 
-For now the readings come from simulated sensors in a house: an example two-story house over a basement, with warm rooms upstairs, a cold basement, the thermostat on the main floor and a space heater in the office during the work day, or a house file of your own. Rooms with an ecobee thermostat or SmartSensor can read from it instead (see [ecobee sensors](#ecobee-sensors)), and rooms with a Govee H5075 Bluetooth thermo-hygrometer from that (see [Govee sensors](#govee-sensors)). A MOVA robot vacuum can show what it's doing and its battery (see [MOVA vacuums](#mova-vacuums)).
+For now the readings come from simulated sensors in a house: an example two-story house over a basement, with warm rooms upstairs, a cold basement, the thermostat on the main floor and a space heater in the office during the work day, or a house file of your own. Rooms with an ecobee thermostat or SmartSensor can read from it instead (see [ecobee sensors](#ecobee-sensors)), and rooms with a Govee H5075 Bluetooth thermo-hygrometer from that (see [Govee sensors](#govee-sensors)). A MOVA robot vacuum can show what it's doing and its battery (see [MOVA vacuums](#mova-vacuums)), and a Litter-Robot 3 Connect its status and how full its drawer is, and be told to clean (see [Litter-Robot](#litter-robot)).
 
 It uses only the Python standard library (Python 3.10 or newer) and plain HTML, CSS and JavaScript, with no build step. Hearing Govee sensors takes one more package, [bleak](https://github.com/hbldh/bleak); without it, everything else works.
 
@@ -91,6 +91,16 @@ python3 -m housemon --mova-sign-in
 
 If you sign in to MOVAhome with Apple or Google, set a password in the app first. It saves only the refresh token MOVA gives, to `data/mova.json` (readable only by you, and gitignored), never your email or password, and lists the vacuums it found. Then start the app: it asks each vacuum on the account how it is every minute. MOVA has no public API, so this signs in as the MOVAhome app does, as the community [Dreame Vacuum integration](https://github.com/Tasshack/dreame-vacuum) for Home Assistant worked out, with the app's own client id and secret, which are the same for every MOVAhome user. It isn't official, and could stop working if MOVA changes its app; the newest apps connect in a way of their own, which this doesn't copy. If the sign-in lapses, the terminal says so, and it stops asking until you sign in again, which it notices without a restart. If a poll fails, as when the internet is down, it waits longer before each try, up to 10 minutes, until one works. A vacuum shows by the name you gave it in the MOVAhome app, else its model's; to show it by another, give it one in your house file's `VACUUM_NAMES` (see [Your own house](#your-own-house)).
 
+## Litter-Robot
+
+A litter box in your house file can name the Litter-Robot 3 Connect it is (`whisker="..."`, the name the Whisker app shows), and its card shows the robot's status, how full its drawer is and its cycles since you emptied it. Sign in once; it asks for your Whisker email, password and any code:
+
+```sh
+python3 -m housemon --whisker-sign-in
+```
+
+It saves only the refresh token Whisker gives, to `data/whisker.json` (readable only by you, and gitignored), never your password, and lists the robots it found. Then start the app: it asks Whisker how each robot is every two minutes. Signed in, the card has two buttons, as the Whisker app does: **Clean now** starts a clean cycle (the robot's own cat sensor still stops one if a cat steps in), and **Reset drawer**, pressed twice, counts the drawer as emptied, so its gauge starts again from zero. The server has no login, so anyone who can open the page can press them; they're refused from other sites' pages, as the home manual's changes are. Whisker has no public API, so this signs in and sends commands as its app does, as Home Assistant's integration does through [pylitterbot](https://github.com/natekspencer/pylitterbot); it isn't official, and could stop working if Whisker changes its app.
+
 ## Home manual
 
 `manual.html` (the Manual link at the top of the page) keeps the house's equipment: the furnace, the water heater, appliances, each with where it is, its brand, model and serial, photos of its label, its manuals as PDFs, and its maintenance, every so many months. Adding a piece of equipment can add its kind's usual maintenance (replacing a furnace's filter every 3 months, flushing a water heater every year, testing smoke alarms every month), and Coming up lists what's overdue, not done yet and due soon, each with its notes, as why Claude suggested it, and Done today. Tasks for the house as a whole, like the gutters, go under House tasks. It's all kept in `data/manual.sqlite3` (gitignored, and readable only by you, as the sign-ins are), photos and PDFs included, and never sent to the cloud service.
@@ -136,6 +146,7 @@ source ──► Hub ──► Store (SQLite)
   - `GET /api/history?hours=24`: bucketed history.
   - `GET /api/stream`: a Server-Sent Events stream with one JSON reading per message, and a `vacuum` event with what a robot vacuum is doing whenever it says.
   - `GET /api/garden`, `PUT /api/garden`: what's planted in each of the garden's beds, saved a bed at a time (`garden.py`).
+  - `POST /api/litter-box`: has a litter box's Litter-Robot clean now or count its drawer as emptied (`whisker.py`).
 - **Page** (`web/`):
   - Room cards grouped by floor, and a card for each robot vacuum, with its battery, what it's doing, how far along a clean is, and what needs looking at. A card is flagged if its room, or vacuum, goes 5 minutes without a reading. A room's card warns while it's colder than its house file says it should get.
   - A house map: a floor plan of each level, or a 3D view of the house you can drag, or turn with shift and the arrow keys, to turn and tilt, from any side, above or below, whole or cut away to any level, with each room colored by its temperature on a gradient (blue colder, red warmer, through gray at a comfortable 68 °F) and the outside temperature in its corner and as the tint of its background. Its detailed view shows the house as it looks, with its doors, windows, vents, appliances, closets, roof and yard: whole from outside, or cut away to any level, as it is or with a change you're thinking of making, and zoomed with the scroll wheel, about the pointer, with the + and − keys, or in on whatever you double-click, and panned by dragging with shift or the right button held, or with two fingers on a touch screen. The button beside the views makes the map full screen.
