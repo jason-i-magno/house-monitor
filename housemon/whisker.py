@@ -10,8 +10,8 @@ otherwise), never the password, and polls the account's robots every two
 minutes. A litter box in the house file names the robot that's it by the name
 the Whisker app shows; its state is its status (ready, cleaning, its drawer
 full, a fault), how many clean cycles it's run since its waste drawer was
-emptied, and how full that drawer is, which the robot estimates from them.
-It can send a robot two of the Whisker app's commands too, as the page's
+emptied, how full that drawer is, which the robot estimates from them, and
+when it last finished a clean cycle, from its activity. It can send a robot two of the Whisker app's commands too, as the page's
 buttons ask: to clean now, and to count its drawer as emptied.
 """
 
@@ -43,6 +43,7 @@ API_KEY = "p7ndMoj61npRZP5CVz9v4Uj0bG769xy6758QRBPb"
 TIMEOUT = 30.0  # seconds, for each request
 POLL = 120.0  # seconds between polls: a clean cycle takes two or three, after a wait of 3 to 15
 RECHECK = (3.0, 20.0)  # seconds after a command to poll again, so what it did shows without waiting for the next poll
+ACTIVITY = 50  # of a robot's latest activities to look through for its last clean cycle, a day or more of them
 AGENT = "housemon"
 # Cycles a Litter-Robot 3 is still sure it has left before its drawer is full, unless its status says fewer, as
 # pylitterbot reckons them
@@ -327,6 +328,13 @@ class Account:
         has them, as "C" to clean now."""
         self._api("POST", f"robots/{quote(robot, safe='')}/dispatch-commands", {"command": f"<{command}"}, what="the command")
 
+    def activity(self, robot: str, limit: int = ACTIVITY) -> list[dict]:
+        """The robot with the id `robot`'s latest statuses, newest first, each {"timestamp", "unitStatus"}, as the
+        Whisker app's history has them."""
+        answer = self._api("GET", f"robots/{quote(robot, safe='')}/activity?limit={limit}", what="its activity")
+        activities = answer.get("activities") if isinstance(answer, dict) else None
+        return [a for a in activities if isinstance(a, dict)] if isinstance(activities, list) else []
+
     def change(self, robot: str, fields: dict) -> None:
         """Changes the robot with the id `robot`: its fields as Whisker's API names them, as its cycle count."""
         self._api("PATCH", f"robots/{quote(robot, safe='')}", fields, what="the change")
@@ -391,8 +399,11 @@ class WhiskerSource:
         self.recheck = RECHECK
         self.publish: Callable[[LitterBox], None] | None = None  # run's, for the polls after a command
         self.stop: threading.Event | None = None
+        self.cleans: dict[str, tuple[tuple[str, str], float | None]] = {}  # by robot id: its count and status, and
+        # when it last finished cleaning, as its activity said then
+        self.activity_failed = False  # warned of, until it works again
 
-    def state(self, robot: dict, name: str, now: float) -> LitterBox:
+    def state(self, robot: dict, name: str, now: float, last_clean: float | None = None) -> LitterBox:
         """A robot's state as the litter box `name`. Its drawer is as full as its cycles are of the capacity it
         estimates, or fuller once its status says it has only a few cycles left, until it's next ready, as the
         Whisker app has it."""
@@ -407,23 +418,50 @@ class WhiskerSource:
             self.left[key] = left
         capacity = _capacity(robot, left)
         drawer = 100.0 if capacity <= 0 else round(min(cycles / capacity, 1) * 100, 1)
-        return LitterBox(name, now, status, cycles, drawer, seen=_seen(robot.get("lastSeen")))
+        return LitterBox(name, now, status, cycles, drawer, seen=_seen(robot.get("lastSeen")), last_clean=last_clean)
 
     def poll(self, now: float) -> list[LitterBox]:
         names = self.boxes()
         if not names:
             return []
         robots = self.account.robots()
-        with self.lock:
-            return self._states(robots, names, now)
-
-    def _states(self, robots: list[dict], names: dict[str, str], now: float) -> list[LitterBox]:
         boxes = {name.casefold(): box for name, box in names.items()}
-        states = [
-            self.state(r, boxes[str(r.get("litterRobotNickname", "")).casefold()], now)
-            for r in robots
-            if str(r.get("litterRobotNickname", "")).casefold() in boxes
-        ]
+        named = [r for r in robots if str(r.get("litterRobotNickname", "")).casefold() in boxes]
+        cleans = [self.last_clean(r) for r in named]
+        with self.lock:
+            states = [
+                self.state(r, boxes[str(r.get("litterRobotNickname", "")).casefold()], now, clean)
+                for r, clean in zip(named, cleans)
+            ]
+            self._warn_unmatched(robots, names)
+            return states
+
+    def last_clean(self, robot: dict) -> float | None:
+        """When a robot last finished a clean cycle, from its activity, asked only when its cycle count or status has
+        changed since it was last asked, as when it's cleaned, so each poll isn't two requests. If Whisker won't say,
+        it's what it said last, if anything, warned of once until it says again."""
+        key = str(robot.get("litterRobotId", ""))
+        now = (str(robot.get("cycleCount")), str(robot.get("unitStatus")))
+        with self.lock:
+            known = self.cleans.get(key)
+        if known and known[0] == now:
+            return known[1]
+        try:
+            activity = self.account.activity(key)
+        except (WhiskerError, URLError, OSError, ValueError) as e:
+            if not self.activity_failed:
+                self.warn(f"couldn't get {robot.get('litterRobotNickname')!r}'s activity, for its last clean cycle: {e}")
+            self.activity_failed = True
+            return known[1] if known else None
+        self.activity_failed = False
+        last = next((t for a in activity if a.get("unitStatus") == "CCC" and (t := _seen(a.get("timestamp"))) is not None), None)
+        if last is None and known:
+            last = known[1]  # one older than the activity it gave
+        with self.lock:
+            self.cleans[key] = (now, last)
+        return last
+
+    def _warn_unmatched(self, robots: list[dict], names: dict[str, str]) -> None:
         has = [str(r.get("litterRobotNickname", "")) for r in robots]
         known = {name.casefold() for name in has}
         missing = sorted((name for name in names if name.casefold() not in known), key=str.casefold)
@@ -432,7 +470,6 @@ class WhiskerSource:
             listed = ", ".join(repr(name) for name in has) or "none"
             self.warn(f"no Litter-Robot named {', '.join(repr(name) for name in new)}, as the house file has; the account has {listed}")
         self.unmatched = {name.casefold() for name in missing}
-        return states
 
     def act(self, box: str, action: str) -> str:
         """Has the Litter-Robot that's the litter box `box` clean now ("clean") or count its drawer as emptied

@@ -93,7 +93,7 @@ If you sign in to MOVAhome with Apple or Google, set a password in the app first
 
 ## Litter-Robot
 
-A litter box in your house file can name the Litter-Robot 3 Connect it is (`whisker="..."`, the name the Whisker app shows), and its card shows the robot's status, how full its drawer is and its cycles since you emptied it. Sign in once; it asks for your Whisker email, password and any code:
+A litter box in your house file can name the Litter-Robot 3 Connect it is (`whisker="..."`, the name the Whisker app shows), and its card shows the robot's status, how full its drawer is, its cycles since you emptied it, and when it last cleaned. Sign in once; it asks for your Whisker email, password and any code:
 
 ```sh
 python3 -m housemon --whisker-sign-in

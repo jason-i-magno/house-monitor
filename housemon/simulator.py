@@ -172,7 +172,7 @@ def _visits(name: str, day: datetime.date) -> list[float]:
 def litter_box_at(name: str, t: float) -> LitterBox:
     """A simulated Litter-Robot's state at t: its cat sensor interrupted while a cat is in it, waiting to clean after
     it leaves, then cleaning, a cycle more in its drawer for each, and ready between, its drawer almost full when it
-    has two cycles left or fewer."""
+    has two cycles left or fewer; and when it last finished cleaning."""
     today = datetime.date.fromtimestamp(t)
     emptied_on = today - datetime.timedelta(days=(today.weekday() - 6) % 7)  # the last Sunday, or today
     emptied = _local(emptied_on, LITTER_EMPTIED)
@@ -190,7 +190,8 @@ def litter_box_at(name: str, t: float) -> LitterBox:
         if v <= t < v + done:
             status = "CSI" if t < v + LITTER_INSIDE else "CST" if t < v + LITTER_INSIDE + LITTER_WAIT else "CCP"
     drawer = round(min(cycles / LITTER_CAPACITY, 1) * 100, 1)
-    return LitterBox(name, t, status, cycles, drawer, seen=t, simulated=True)
+    last_clean = max((v + done for v in visits if v + done <= t), default=None)
+    return LitterBox(name, t, status, cycles, drawer, seen=t, simulated=True, last_clean=last_clean)
 
 
 class SimulatedSource:

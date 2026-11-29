@@ -8,7 +8,7 @@ import unittest
 from housemon import example_house
 from housemon import house as houses
 from housemon.readings import LitterBox, Plan
-from housemon.simulator import LITTER_INSIDE, LITTER_WAIT, SimulatedSource, _local, _visits, ecobee_names, litter_box_at, reading_at
+from housemon.simulator import LITTER_CYCLE, LITTER_INSIDE, LITTER_WAIT, SimulatedSource, _local, _visits, ecobee_names, litter_box_at, reading_at
 
 HOUSE = example_house.HOUSE
 # Every house file's rooms, for the checks that hold of any: the example's, and your own if it's there.
@@ -146,6 +146,14 @@ class LitterBoxAtTest(unittest.TestCase):
         statuses = [litter_box_at("Litter-Robot", visit + s).status for s in (-1, 1, LITTER_INSIDE + 1, LITTER_INSIDE + LITTER_WAIT + 1, 3600)]
         self.assertEqual(statuses, ["RDY", "CSI", "CST", "CCP", "RDY"])
         self.assertEqual(litter_box_at("Litter-Robot", visit + 3600).cycles, litter_box_at("Litter-Robot", visit - 1).cycles + 1)
+
+    def test_knows_when_it_last_finished_cleaning(self):
+        t = sunday(12)
+        visit = next(v for v in _visits("Litter-Robot", datetime.date.fromtimestamp(t)) if v > t)
+        done = visit + LITTER_INSIDE + LITTER_WAIT + LITTER_CYCLE
+        self.assertLess(litter_box_at("Litter-Robot", visit + 60).last_clean, visit)  # the one before, while it's in use
+        self.assertEqual(litter_box_at("Litter-Robot", done + 60).last_clean, done)
+        self.assertEqual(litter_box_at("Litter-Robot", sunday(10.01)).last_clean, litter_box_at("Litter-Robot", sunday(9.99)).last_clean)
 
     def test_says_what_its_status_is(self):
         self.assertEqual(LitterBox("Litter box", 0, "CCP", 3, 10.0).to_json()["text"], "Cleaning")

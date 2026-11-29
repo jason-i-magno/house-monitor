@@ -34,10 +34,11 @@
  */
 /** @typedef {{name: string, floor: string, plan: Plans, part_of: string | null}} Area the room it's part of, in the 3D view */
 /**
- * A litter box's state, with what its status says and whether it needs seeing to.
+ * A litter box's state, with what its status says and whether it needs seeing to, and when it last finished cleaning,
+ * if that's known.
  * @typedef {{
  *   name: string, ts: number, status: string, cycles: number, drawer: number, seen: number | null, simulated: boolean,
- *   text: string, attention: boolean,
+ *   last_clean: number | null, text: string, attention: boolean,
  * }} LitterBoxState
  */
 /** @typedef {{name: string, left: number, replace: boolean}} VacuumPart */
