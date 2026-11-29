@@ -401,6 +401,11 @@ h1 .logo { width: 1.25em; height: 1.25em; margin-right: 0.3em; vertical-align: -
 .litter-box .cycles { margin-top: 6px; }
 .litter-box .updated-at { margin-top: 0; }
 .room.is-stale .status, .room.is-stale .drawer, .room.is-stale .gauge { opacity: 0.45; }
+.litter-box .litter-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.litter-box .litter-actions[hidden], .litter-box .said[hidden] { display: none; }
+.litter-box .toggle:disabled { cursor: default; opacity: 0.5; }
+.litter-box .said { margin-top: 6px; }
+.litter-box .said .icon { color: var(--status-warning); }
 .tooltip .warning { color: var(--status-warning); }
 
 /* The range filter scopes every chart below it. */

@@ -7,6 +7,7 @@ import json
 import secrets
 import stat
 import tempfile
+import threading
 import time
 import unittest
 import unittest.mock
@@ -34,14 +35,20 @@ def robot(name: str = "Litter-Robot", **data) -> dict:
     }
 
 
+# The commands a Litter-Robot 3 takes, as pylitterbot's LitterBoxCommand has them, each after "<"
+COMMANDS = {"C", "D", "L0", "L1", "N0", "N1", "P0", "P1", "S0", "S1", "W3", "W7", "WF"}
+
+
 class FakeWhisker:
     """Answers as Cognito's identity provider, checking the password by the server's half of SRP, and as Whisker's
-    robots endpoint. mfa, if set, is the second factor Cognito asks a code from after the password."""
+    API: its robots, a command to one, and a change to one. mfa, if set, is the second factor Cognito asks a code from
+    after the password."""
 
     def __init__(self, mfa: str | None = None, robots: list[dict] | None = None):
         self.mfa = mfa
         self.robots = [robot()] if robots is None else robots
         self.calls: list[tuple[str, dict, dict]] = []  # (action or URL, body, headers)
+        self.commands: list[tuple[str, str]] = []  # (robot id, command), each taken
         self.refresh_token = "R1"
         self.id_token = id_token()
         self.expired: set[str] = set()  # id tokens the robots endpoint no longer takes
@@ -63,9 +70,21 @@ class FakeWhisker:
         token = headers.get("authorization", "").removeprefix("Bearer ")
         if headers.get("x-api-key") != whisker.API_KEY or token in self.expired or token != self.id_token:
             raise HTTPError(request.full_url, 401, "Unauthorized", {}, io.BytesIO(b"{}"))
-        if request.full_url != f"{whisker.API}/users/1234567/robots":
-            raise HTTPError(request.full_url, 404, "Not found", {}, io.BytesIO(b"{}"))
-        return self._json(self.robots)
+        robots, method = f"{whisker.API}/users/1234567/robots", request.get_method()
+        if method == "GET" and request.full_url == robots:
+            return self._json(self.robots)
+        for robot in self.robots:
+            url = f"{robots}/{robot['litterRobotId']}"
+            if method == "POST" and request.full_url == f"{url}/dispatch-commands":
+                if headers.get("content-type") != "application/json" or body.get("command", "")[1:] not in COMMANDS:
+                    answer = {"type": "InvalidCommandException", "developerMessage": f"Invalid command: {body.get('command')}"}
+                    raise HTTPError(request.full_url, 500, "Server error", {}, io.BytesIO(json.dumps(answer).encode()))
+                self.commands.append((robot["litterRobotId"], body["command"]))
+                return io.BytesIO(b"")
+            if method == "PATCH" and request.full_url == url:
+                robot.update({key: str(value) for key, value in body.items()})  # it keeps numbers as strings
+                return self._json(robot)
+        raise HTTPError(request.full_url, 404, "Not found", {}, io.BytesIO(b"{}"))
 
     @staticmethod
     def _json(value):
@@ -246,6 +265,64 @@ class WhiskerSourceTest(unittest.TestCase):
     def test_an_unknown_status_says_so_and_needs_seeing_to(self):
         state = LitterBox("Litter box", 1000.0, "XYZ", 3, 10.0).to_json()
         self.assertEqual((state["text"], state["attention"]), ("Unknown status XYZ", True))
+
+
+class CommandTest(unittest.TestCase):
+    def source(self, *robots: dict):
+        fake = FakeWhisker(robots=list(robots) or [robot()])
+        account = whisker.Account(Path(tempfile.mkdtemp()) / "whisker.json", fake)
+        account.save({"id_token": fake.id_token, "refresh_token": "R1", "expires_at": time.time() + 3600})
+        return fake, whisker.WhiskerSource(account, lambda: {"litter-robot": "Litter box"}, warn=[].append)
+
+    def test_clean_now_sends_the_clean_command(self):
+        fake, source = self.source()
+        self.assertEqual(source.act("Litter box", "clean"), "Started a clean cycle")
+        self.assertEqual(fake.commands, [("a0123b4567cd8e", "<C")])
+        url, body, headers = fake.calls[-1]
+        self.assertEqual(url, f"{whisker.API}/users/1234567/robots/a0123b4567cd8e/dispatch-commands")
+        self.assertEqual((headers["authorization"], headers["x-api-key"]), (f"Bearer {fake.id_token}", whisker.API_KEY))
+
+    def test_reset_drawer_counts_from_zero_keeping_its_capacity(self):
+        fake, source = self.source()
+        self.assertEqual(source.act("Litter box", "reset-drawer"), "Reset the drawer to empty")
+        url, body, _ = fake.calls[-1]
+        self.assertEqual(url, f"{whisker.API}/users/1234567/robots/a0123b4567cd8e")
+        self.assertEqual(body, {"cycleCount": 0, "cycleCapacity": 30, "cyclesAfterDrawerFull": 0})
+        [state] = source.poll(1000.0)
+        self.assertEqual((state.cycles, state.drawer), (0, 0.0))
+
+    def test_reset_drawer_after_it_said_full_keeps_the_capacity_it_found(self):
+        fake, source = self.source(robot(unitStatus="DFS", cycleCount="28"))
+        self.assertEqual(source.poll(1000.0)[0].drawer, 100.0)  # full at 28, not the 30 it estimated
+        source.act("Litter box", "reset-drawer")
+        self.assertEqual(fake.calls[-1][1]["cycleCapacity"], 28)
+        fake.robots[0]["unitStatus"] = "RDY"  # emptied
+        self.assertEqual(source.poll(1010.0)[0].drawer, 0.0)
+
+    def test_an_offline_robot_an_unknown_box_or_action_takes_nothing(self):
+        fake, source = self.source(robot(powerStatus="NC"))
+        with self.assertRaisesRegex(whisker.WhiskerError, "offline"):
+            source.act("Litter box", "clean")
+        with self.assertRaises(LookupError):
+            source.act("Bathroom box", "clean")
+        with self.assertRaises(ValueError):
+            source.act("Litter box", "power-off")
+        self.assertEqual(fake.commands, [])
+        self.assertNotIn("PATCH", [c[0] for c in fake.calls])
+
+    def test_says_what_whisker_said_when_it_wont_take_a_command(self):
+        fake, source = self.source()
+        with self.assertRaisesRegex(whisker.WhiskerError, "500 to the command: Invalid command: <X"):
+            source.account.command("a0123b4567cd8e", "X")
+
+    def test_polls_again_soon_after_a_command(self):
+        fake, source = self.source()
+        source.recheck = (0.0,)
+        published, done = [], threading.Event()
+        source.publish, source.stop = lambda state: (published.append(state), done.set()), threading.Event()
+        source.act("Litter box", "clean")
+        self.assertTrue(done.wait(5))
+        self.assertEqual(published[0].name, "Litter box")
 
 
 class WhiskerRunTest(unittest.TestCase):

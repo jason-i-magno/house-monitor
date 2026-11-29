@@ -168,11 +168,13 @@
  */
 /**
  * The house, from /api/sensors: its sensors with their latest readings, areas, details, the walls' thickness in feet,
- * each litter box's latest state by name (null before its first), what each robot vacuum is doing, and where its
- * garden is, if the house file says.
+ * each litter box's latest state by name (null before its first), whether the server sends their robots commands
+ * (signed in to Whisker; the cloud service never does, so leaves it out), what each robot vacuum is doing, and where
+ * its garden is, if the house file says.
  * @typedef {{
  *   sensors: Sensor[], areas: Area[], details: Details | null, wall: number,
- *   litter_boxes: Record<string, LitterBoxState | null>, vacuums: Vacuum[], garden: Garden | null,
+ *   litter_boxes: Record<string, LitterBoxState | null>, litter_commands?: boolean, vacuums: Vacuum[],
+ *   garden: Garden | null,
  * }} House
  */
 

@@ -22,6 +22,7 @@ from .layout import WALL, house_layout
 from .manual import KINDS, STARTER_TASKS, Manual, ManualError, check_file
 from .readings import Area, LitterBox, Reading, Sensor, Vacuum
 from .store import Store
+from .whisker import SignInNeeded, WhiskerError
 
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -110,7 +111,8 @@ class HouseServer(ThreadingHTTPServer):
     somewhere to keep them. refresh, if given, is called before each /api/sensors to bring them up to date, as when
     the house file changes. With a `manual` (manual.Manual), it serves the home manual too, and with an `assistant`
     (manual.Assistant), Claude for it, or `assistant_problem` says why not; `allowed_hosts` are names besides its own
-    the manual answers on (known_host)."""
+    the manual answers on (known_host). With `litter` (whisker.WhiskerSource, or anything with its act(box, action)),
+    the litter boxes' robots take commands from the page."""
 
     daemon_threads = True
 
@@ -129,6 +131,7 @@ class HouseServer(ThreadingHTTPServer):
         assistant=None,
         assistant_problem: str | None = None,
         allowed_hosts=(),
+        litter=None,
     ):
         super().__init__(address, Handler)
         self.hub = hub
@@ -143,6 +146,7 @@ class HouseServer(ThreadingHTTPServer):
         self.assistant = assistant
         self.assistant_problem = assistant_problem
         self.allowed_hosts = {h.lower() for h in allowed_hosts}
+        self.litter = litter
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -175,6 +179,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         url = urlsplit(self.path)
+        if url.path == "/api/litter-box" and self.server.litter:
+            self._litter_command()
+            return
         if not url.path.startswith("/api/manual/") or not self.server.manual:
             self.send_error(HTTPStatus.NOT_FOUND)
             return
@@ -185,6 +192,32 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": str(e)}, e.status)
             return
         self._json(result)
+
+    def _litter_command(self) -> None:
+        """Has a litter box's robot do something, as {"box": its name, "action": "clean" or "reset-drawer"} asks,
+        refused as the manual's API refuses (_refused): it moves a machine a cat may be near."""
+        refused = self._refused(write=True)
+        if refused:
+            self._json({"error": refused[1]}, refused[0])
+            return
+        try:
+            body = self._read_json()
+            box, action = body.get("box"), body.get("action")
+            if not isinstance(box, str) or not isinstance(action, str):
+                raise ValueError('Send {"box": its name, "action": "clean" or "reset-drawer"}')
+            done = self.server.litter.act(box, action)
+        except ManualError as e:  # the body, as _read_json reads it
+            self._json({"error": str(e)}, e.status)
+        except LookupError as e:
+            self._json({"error": f"{e}."}, HTTPStatus.NOT_FOUND)
+        except ValueError as e:
+            self._json({"error": f"{e}."}, HTTPStatus.BAD_REQUEST)
+        except SignInNeeded as e:
+            self._json({"error": f"{e}; sign in again with python3 -m housemon --whisker-sign-in."}, HTTPStatus.BAD_GATEWAY)
+        except (WhiskerError, OSError) as e:
+            self._json({"error": f"Couldn't: {e}."}, HTTPStatus.BAD_GATEWAY)
+        else:
+            self._json({"done": done})
 
     # The home manual
 
@@ -378,7 +411,7 @@ class Handler(BaseHTTPRequestHandler):
             self.server.refresh()
         hub = self.server.hub
         house = house_json(self.server.sensors, self.server.areas, self.server.details, hub.latest(), hub.litter_boxes(), self.server.garden)
-        return {**house, "vacuums": [vacuum.to_json() for vacuum in hub.vacuums()]}
+        return {**house, "vacuums": [vacuum.to_json() for vacuum in hub.vacuums()], "litter_commands": self.server.litter is not None}
 
     def _history(self, query: dict[str, list[str]]) -> None:
         try:
