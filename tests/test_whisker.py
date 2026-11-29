@@ -49,6 +49,8 @@ class FakeWhisker:
         self.robots = [robot()] if robots is None else robots
         self.calls: list[tuple[str, dict, dict]] = []  # (action or URL, body, headers)
         self.commands: list[tuple[str, str]] = []  # (robot id, command), each taken
+        self.activity: list[dict] = []  # every robot's, newest first, as {"timestamp", "unitStatus"}
+        self.activity_fails = False
         self.refresh_token = "R1"
         self.id_token = id_token()
         self.expired: set[str] = set()  # id tokens the robots endpoint no longer takes
@@ -75,6 +77,10 @@ class FakeWhisker:
             return self._json(self.robots)
         for robot in self.robots:
             url = f"{robots}/{robot['litterRobotId']}"
+            if method == "GET" and request.full_url == f"{url}/activity?limit={whisker.ACTIVITY}":
+                if self.activity_fails:
+                    raise HTTPError(request.full_url, 503, "Unavailable", {}, io.BytesIO(b"{}"))
+                return self._json({"activities": self.activity})
             if method == "POST" and request.full_url == f"{url}/dispatch-commands":
                 if headers.get("content-type") != "application/json" or body.get("command", "")[1:] not in COMMANDS:
                     answer = {"type": "InvalidCommandException", "developerMessage": f"Invalid command: {body.get('command')}"}
@@ -323,6 +329,62 @@ class CommandTest(unittest.TestCase):
         source.act("Litter box", "clean")
         self.assertTrue(done.wait(5))
         self.assertEqual(published[0].name, "Litter box")
+
+
+class SeenTest(unittest.TestCase):
+    def test_reads_whiskers_times_whatever_their_fraction_of_a_second(self):
+        at = datetime.datetime(2026, 11, 28, 12, 17, 3, tzinfo=datetime.timezone.utc).timestamp()
+        for text, fraction in [("2026-11-28T12:17:03", 0), ("2026-11-28T12:17:03.5", 0.5), ("2026-11-28T12:17:03.87933Z", 0.87933),
+                               ("2026-11-28T12:17:03.879332", 0.879332), ("2026-11-28T12:17:03.8793321+00:00", 0.879332)]:
+            with self.subTest(text=text):
+                self.assertAlmostEqual(whisker._seen(text), at + fraction, places=6)
+        self.assertIsNone(whisker._seen("not a time"))
+
+
+class LastCleanTest(unittest.TestCase):
+    def source(self, warned: list):
+        fake = FakeWhisker()
+        account = whisker.Account(Path(tempfile.mkdtemp()) / "whisker.json", fake)
+        account.save({"id_token": fake.id_token, "refresh_token": "R1", "expires_at": time.time() + 3600})
+        return fake, whisker.WhiskerSource(account, lambda: {"litter-robot": "Litter box"}, warn=warned.append)
+
+    def asked(self, fake) -> int:
+        return sum(1 for url, _, _ in fake.calls if "/activity" in url)
+
+    def test_knows_when_it_last_finished_a_clean_cycle(self):
+        fake, source = self.source([])
+        fake.activity = [
+            {"timestamp": "2026-11-29T02:17:03.879332", "unitStatus": "DFS"},
+            {"timestamp": "2026-11-28T12:17:03.5", "unitStatus": "CCC"},
+            {"timestamp": "2026-11-28T12:14:00", "unitStatus": "CCP"},
+            {"timestamp": "2026-11-27T05:13:00", "unitStatus": "CCC"},
+        ]
+        [state] = source.poll(1000.0)
+        cleaned = datetime.datetime(2026, 11, 28, 12, 17, 3, 500000, tzinfo=datetime.timezone.utc).timestamp()
+        self.assertEqual(state.last_clean, cleaned)
+        self.assertEqual(state.to_json()["last_clean"], cleaned)
+
+    def test_asks_for_its_activity_only_when_its_count_or_status_changes(self):
+        fake, source = self.source([])
+        fake.activity = [{"timestamp": "2026-11-28T12:17:03", "unitStatus": "CCC"}]
+        source.poll(1000.0)
+        source.poll(1120.0)
+        self.assertEqual(self.asked(fake), 1)
+        fake.robots[0]["unitStatus"] = "CCP"
+        fake.activity = [{"timestamp": "2026-11-28T14:00:00", "unitStatus": "CCP"}] + fake.activity
+        self.assertEqual(source.poll(1240.0)[0].last_clean, datetime.datetime(2026, 11, 28, 12, 17, 3, tzinfo=datetime.timezone.utc).timestamp())
+        self.assertEqual(self.asked(fake), 2)
+
+    def test_without_its_activity_its_state_still_comes_and_its_warned_once(self):
+        warned = []
+        fake, source = self.source(warned)
+        fake.activity_fails = True
+        self.assertEqual([s.last_clean for s in source.poll(1000.0) + source.poll(1120.0)], [None, None])
+        self.assertEqual(len(warned), 1)
+        self.assertIn("activity", warned[0])
+        fake.activity_fails = False
+        fake.activity = [{"timestamp": "2026-11-28T12:17:03", "unitStatus": "CCC"}]
+        self.assertIsNotNone(source.poll(1240.0)[0].last_clean)
 
 
 class WhiskerRunTest(unittest.TestCase):

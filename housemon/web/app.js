@@ -282,6 +282,20 @@ function ago(seconds) {
   return `${Math.floor(seconds / 86400)} d ago`;
 }
 
+// A moment in words, as near as it is: its time today, yesterday's with "yesterday", its weekday's within the week,
+// else its date; and how long ago: as ["5:17 AM", "15 h ago"].
+/** @param {number} t Unix time @param {number} now @returns {[string, string]} */
+function whenText(t, now) {
+  const d = new Date(t * 1000);
+  const days = Math.round((new Date(now * 1000).setHours(0, 0, 0, 0) - new Date(t * 1000).setHours(0, 0, 0, 0)) / 86400000);
+  const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const when = days <= 0 ? time
+    : days === 1 ? `yesterday ${time}`
+    : days < 7 ? `${d.toLocaleDateString([], { weekday: "short" })} ${time}`
+    : d.toLocaleDateString([], { month: "short", day: "numeric" });
+  return [when, ago(now - t)];
+}
+
 /** @param {number} seconds */
 function duration(seconds) {
   return ago(seconds).replace(" ago", "");
@@ -570,6 +584,7 @@ function litterBoxCard(box) {
     el("p", { class: "drawer" }),
     el("div", { class: "gauge", "aria-hidden": "true", hidden: "" }, el("span")),
     el("p", { class: "meta cycles" }),
+    el("p", { class: "meta last-clean", hidden: "" }),
     el("p", { class: "meta updated-at" }),
     el("p", { class: "meta device" }),
     el("p", { class: "stale", hidden: "" }, el("span", { class: "icon", "aria-hidden": "true" }, "⚠"), el("span")),
@@ -615,8 +630,8 @@ function updateLitterBoxes(now) {
     const card = box.card;
     const litter = box.latest;
     card.hidden = hiddenLitterBox(box);
-    const [icon, text, drawer, gauge, cycles, updatedAt, device, stale, actions, said] = /** @type {HTMLElement[]} */ (
-      [".status .icon", ".status .text", ".drawer", ".gauge", ".cycles", ".updated-at", ".device", ".stale", ".litter-actions", ".said"]
+    const [icon, text, drawer, gauge, cycles, lastClean, updatedAt, device, stale, actions, said] = /** @type {HTMLElement[]} */ (
+      [".status .icon", ".status .text", ".drawer", ".gauge", ".cycles", ".last-clean", ".updated-at", ".device", ".stale", ".litter-actions", ".said"]
         .map((s) => card.querySelector(s))
     );
     // Its robot's buttons, where the server can send it commands and its state is the robot's, not made up
@@ -642,6 +657,9 @@ function updateLitterBoxes(now) {
     const age = now - litter.ts;
     updatedAt.textContent = litter.status === "OFFLINE" && litter.seen ? `Last seen ${ago(now - litter.seen)}` : `Updated ${ago(age)}`;
     cycles.textContent = `${litter.cycles} ${litter.cycles === 1 ? "cycle" : "cycles"} since emptied`;
+    lastClean.hidden = !litter.last_clean;
+    const [when, since] = litter.last_clean ? whenText(litter.last_clean, now) : ["", ""];
+    lastClean.replaceChildren(...(litter.last_clean ? ["Last cycle ", el("span", { class: "nowrap" }, when), ", ", el("span", { class: "nowrap" }, since)] : []));
     const details = box.where ? [box.where] : [];
     if (litter.simulated) details.push("Simulated");
     device.replaceChildren(...details.flatMap((text, i) => [i ? " · " : "", el("span", { class: "nowrap" }, text)]));
@@ -663,6 +681,7 @@ function litterBoxReadout(box) {
     el("div", { class: "row" }, ...(litter.attention ? [el("span", { class: "warning", "aria-hidden": "true" }, "⚠")] : []), el("strong", {}, litter.text)),
     el("div", { class: "row" }, el("strong", {}, `${Math.round(litter.drawer)}%`), el("span", { class: "name" }, "Drawer full")),
     el("div", { class: "row" }, el("strong", {}, String(litter.cycles)), el("span", { class: "name" }, "Cycles since emptied")),
+    ...(litter.last_clean ? [el("div", { class: "row" }, el("span", { class: "name" }, `Last cycle ${whenText(litter.last_clean, now).join(", ")}`))] : []),
     el("div", { class: "time" }, litter.status === "OFFLINE" && litter.seen ? `Last seen ${ago(now - litter.seen)}` : `Updated ${ago(now - litter.ts)}`),
   ];
   if (now - litter.ts > STALE_AFTER) {

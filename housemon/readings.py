@@ -115,6 +115,7 @@ class LitterBox:
     drawer: float  # how full its waste drawer is, percent, as the robot estimates from its cycles
     seen: float | None = None  # when the robot was last heard from, Unix time
     simulated: bool = False  # made up by the simulator, not read from a robot
+    last_clean: float | None = None  # when it last finished a clean cycle, Unix time, if it's known
 
     def to_json(self) -> dict:
         """Its state, with what its status says and whether it needs seeing to."""
