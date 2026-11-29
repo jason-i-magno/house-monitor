@@ -21,6 +21,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import sys
 import threading
@@ -372,11 +373,13 @@ def _count(value, default: int = 0) -> int:
 
 
 def _seen(value) -> float | None:
-    """When Whisker last heard from a robot, as Unix time: its lastSeen, in UTC with or without a zone."""
+    """A time Whisker gives, as when it last heard from a robot (its lastSeen) or an activity's, as Unix time: in UTC
+    with or without a zone, its second's fraction to any number of digits, which Python 3.10 reads only 3 or 6 of."""
     if not value:
         return None
+    text = re.sub(r"\.(\d+)", lambda m: "." + (m[1] + "000000")[:6], str(value).replace("Z", "+00:00"), count=1)
     try:
-        seen = datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        seen = datetime.datetime.fromisoformat(text)
     except ValueError:
         return None
     return (seen if seen.tzinfo else seen.replace(tzinfo=datetime.timezone.utc)).timestamp()

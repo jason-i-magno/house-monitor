@@ -331,6 +331,16 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(published[0].name, "Litter box")
 
 
+class SeenTest(unittest.TestCase):
+    def test_reads_whiskers_times_whatever_their_fraction_of_a_second(self):
+        at = datetime.datetime(2026, 11, 28, 12, 17, 3, tzinfo=datetime.timezone.utc).timestamp()
+        for text, fraction in [("2026-11-28T12:17:03", 0), ("2026-11-28T12:17:03.5", 0.5), ("2026-11-28T12:17:03.87933Z", 0.87933),
+                               ("2026-11-28T12:17:03.879332", 0.879332), ("2026-11-28T12:17:03.8793321+00:00", 0.879332)]:
+            with self.subTest(text=text):
+                self.assertAlmostEqual(whisker._seen(text), at + fraction, places=6)
+        self.assertIsNone(whisker._seen("not a time"))
+
+
 class LastCleanTest(unittest.TestCase):
     def source(self, warned: list):
         fake = FakeWhisker()
