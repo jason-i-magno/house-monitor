@@ -239,6 +239,9 @@ h1, h2, h3, p { margin: 0; }
 }
 
 h1 { font-size: 1.5rem; font-weight: 600; }
+/* The logo inline, so the heading keeps its text's baseline, and kept with the first word on a narrow screen */
+h1 .brand { white-space: nowrap; }
+h1 .logo { width: 1.25em; height: 1.25em; margin-right: 0.3em; vertical-align: -0.25em; }
 
 .top-actions {
   display: flex;

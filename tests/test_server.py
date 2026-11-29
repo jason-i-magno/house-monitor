@@ -5,6 +5,7 @@ import tempfile
 import threading
 import time
 import unittest
+import xml.etree.ElementTree as ET
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -54,13 +55,19 @@ class ServerTest(unittest.TestCase):
         assets = [
             ("/", "text/html"), ("/app.js", "text/javascript"), ("/model.js", "text/javascript"), ("/style.css", "text/css"),
             ("/garden.html", "text/html"), ("/garden.js", "text/javascript"), ("/plants.json", "application/json"),
-            ("/logo.svg", "image/svg+xml"),
+            ("/logo.svg", "image/svg+xml"), ("/apple-touch-icon.png", "image/png"),
         ]
         for path, kind in assets:
             status, content_type, body = self.get(path)
             self.assertEqual(status, 200, path)
             self.assertTrue(content_type.startswith(kind), content_type)
             self.assertGreater(len(body), 100)
+
+    def test_the_logo_is_well_formed(self):
+        # A browser reads an SVG image as XML, strictly: one that isn't well formed, as with "--" in a comment, shows
+        # nothing at all.
+        self.assertEqual(ET.fromstring(self.get("/logo.svg")[2]).tag, "{http://www.w3.org/2000/svg}svg")
+        self.assertTrue(self.get("/apple-touch-icon.png")[2].startswith(b"\x89PNG\r\n\x1a\n"))
 
     def test_unknown_paths_are_not_found(self):
         self.assertEqual(self.get("/../housemon/server.py")[0], 404)
