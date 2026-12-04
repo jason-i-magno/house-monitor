@@ -245,6 +245,12 @@ class VesyncSourceTest(unittest.TestCase):
         self.assertIn("'Air purifier'", warned[0])
         self.assertIn("'Fan' is a LTF-F422S-WUS, not a Levoit Core purifier", warned[1])
 
+    def test_matches_a_name_whatever_its_case_and_the_spaces_round_it(self):
+        warned = []
+        fake, source = self.source(warned, {"  AIR PURIFIER": "Purifier"}, FakeVesync([device("Air purifier ")]))
+        [state] = source.poll(1000.0)
+        self.assertEqual((state.name, state.online, warned), ("Purifier", True, []))
+
     def test_lists_again_for_a_name_its_not_heard_of_but_not_every_poll(self):
         fake, source = self.source()
         source.poll(1000.0)

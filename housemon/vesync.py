@@ -258,7 +258,7 @@ class Account:
         code = answer.get("code") if answer.get("code") != 0 else outer.get("code", 0)
         if code != 0:
             if _kind(code) == "offline":
-                raise Offline(f"{device.get('deviceName')} is offline")
+                raise Offline(f"{device_name(device)} is offline")
             raise _failed({"code": code, "msg": answer.get("msg") or outer.get("msg")}, what)
         inner = outer.get("result")
         return inner if isinstance(inner, dict) else {}
@@ -266,6 +266,16 @@ class Account:
     def status(self, device: dict) -> dict:
         """A Core purifier's status, as it reports it: enabled, mode, level, filter_life, air_quality_value and the rest."""
         return self.bypass(device, "getPurifierStatus", what="its status")
+
+
+def device_name(device: dict) -> str:
+    """A device's name, as the VeSync app shows it, without the spaces round it the app keeps if they're typed."""
+    return str(device.get("deviceName") or "").strip()
+
+
+def _key(name: str) -> str:
+    """A name as it's matched: whatever its case, and the spaces round it."""
+    return name.strip().casefold()
 
 
 def _number(value) -> int | None:
@@ -300,8 +310,8 @@ class VesyncSource:
         self.warn = warn or (lambda message: print(f"vesync: {message}", file=sys.stderr, flush=True))
         self.devices: list[dict] = []
         self.listed: float | None = None  # when it last listed the account's devices
-        self.unmatched: set[str] = set()  # the names warned about, casefolded
-        self.unknown: set[str] = set()  # the names warned about as not Core purifiers, casefolded
+        self.unmatched: set[str] = set()  # the names warned about, as matched (_key)
+        self.unknown: set[str] = set()  # the names warned about as not Core purifiers, as matched
         self.lock = threading.RLock()  # over those, as the polls after a command come on a thread of their own
         self.recheck = RECHECK
         self.publish: Callable[[Purifier], None] | None = None  # run's, for the polls after a command
@@ -314,7 +324,7 @@ class VesyncSource:
             with self.lock:
                 if self.listed is None or now - self.listed >= again:
                     self.devices, self.listed = self.account.devices(), now
-                device = next((d for d in self.devices if str(d.get("deviceName", "")).casefold() == name.casefold()), None)
+                device = next((d for d in self.devices if _key(device_name(d)) == _key(name)), None)
             if device is not None:
                 return device
         return None
@@ -338,18 +348,18 @@ class VesyncSource:
         return states
 
     def _warn(self, names: dict[str, str]) -> None:
-        has = {str(d.get("deviceName", "")).casefold(): d for d in self.devices}
-        missing = sorted((name for name in names if name.casefold() not in has), key=str.casefold)
-        new = [name for name in missing if name.casefold() not in self.unmatched]
+        has = {_key(device_name(d)): d for d in self.devices}
+        missing = sorted((name for name in names if _key(name) not in has), key=_key)
+        new = [name for name in missing if _key(name) not in self.unmatched]
         if new:
-            listed = ", ".join(repr(str(d.get("deviceName", ""))) for d in self.devices) or "none"
+            listed = ", ".join(repr(device_name(d)) for d in self.devices) or "none"
             self.warn(f"no device named {', '.join(repr(name) for name in new)}, as the house file has; the account has {listed}")
-        self.unmatched = {name.casefold() for name in missing}
-        unknown = sorted((name for name in names if name.casefold() in has and levels(has[name.casefold()].get("deviceType", "")) is None), key=str.casefold)
+        self.unmatched = {_key(name) for name in missing}
+        unknown = sorted((name for name in names if _key(name) in has and levels(has[_key(name)].get("deviceType", "")) is None), key=_key)
         for name in unknown:
-            if name.casefold() not in self.unknown:
-                self.warn(f"{name!r} is a {has[name.casefold()].get('deviceType')}, not a Levoit Core purifier, which is all this reads")
-        self.unknown = {name.casefold() for name in unknown}
+            if _key(name) not in self.unknown:
+                self.warn(f"{name!r} is a {has[_key(name)].get('deviceType')}, not a Levoit Core purifier, which is all this reads")
+        self.unknown = {_key(name) for name in unknown}
 
     def act(self, purifier: str, action: str, value) -> str:
         """Has the Levoit purifier that's the air purifier `purifier` turn on or off ("power", True or False), go to a
@@ -451,7 +461,7 @@ def sign_in_interactively(
     print(f"Signed in; saved to {path}, readable only by you. Its devices:")
     devices = account.devices()
     for device in devices:
-        name, kind = str(device.get("deviceName", "")), device.get("deviceType")
+        name, kind = device_name(device), device.get("deviceType")
         if levels(str(kind or "")) is None:
             print(f"  {name!r}: a {kind}, not a Levoit Core purifier, which is all this reads")
             continue
