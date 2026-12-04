@@ -1,10 +1,10 @@
-"""Fans each new reading out to the store and to every live client, and each litter box's state and what each
-robot vacuum is doing out to the clients."""
+"""Fans each new reading out to the store and to every live client, and each litter box's and air purifier's state and
+what each robot vacuum is doing out to the clients."""
 
 import queue
 import threading
 
-from .readings import LitterBox, Reading, Vacuum
+from .readings import LitterBox, Purifier, Reading, Vacuum
 from .store import Store
 
 
@@ -14,16 +14,19 @@ class Hub:
         self._lock = threading.Lock()
         self._latest = store.latest()
         self._boxes: dict[str, LitterBox] = {}
+        self._purifiers: dict[str, Purifier] = {}
         self._vacuums: dict[str, Vacuum] = {}
         self._clients: set[queue.Queue] = set()
 
-    def publish(self, item: Reading | LitterBox) -> None:
-        """Store a reading and send it on, or a litter box's state, which is kept only as its latest."""
+    def publish(self, item: Reading | LitterBox | Purifier) -> None:
+        """Store a reading and send it on, or a litter box's or air purifier's state, which is kept only as its latest."""
         if isinstance(item, Reading):
             self._store.add(item)
         with self._lock:
             if isinstance(item, Reading):
                 self._latest[item.sensor_id] = item
+            elif isinstance(item, Purifier):
+                self._purifiers[item.name] = item
             else:
                 self._boxes[item.name] = item
             clients = list(self._clients)
@@ -37,7 +40,7 @@ class Hub:
         self._send(clients, vacuum)
 
     @staticmethod
-    def _send(clients: list[queue.Queue], item: Reading | LitterBox | Vacuum) -> None:
+    def _send(clients: list[queue.Queue], item: Reading | LitterBox | Purifier | Vacuum) -> None:
         for client in clients:
             try:
                 client.put_nowait(item)
@@ -53,6 +56,11 @@ class Hub:
         """Each litter box's latest state, by its name."""
         with self._lock:
             return dict(self._boxes)
+
+    def purifiers(self) -> dict[str, Purifier]:
+        """Each air purifier's latest state, by its name."""
+        with self._lock:
+            return dict(self._purifiers)
 
     def vacuums(self) -> list[Vacuum]:
         """What each robot vacuum was last doing, in the order they first reported."""

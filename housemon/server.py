@@ -1,5 +1,5 @@
-"""The web app: static files, a JSON API, and a Server-Sent Events stream of live readings, litter boxes' states
-and vacuums; and the home manual's page and API (manual.py)."""
+"""The web app: static files, a JSON API, and a Server-Sent Events stream of live readings, litter boxes' and air
+purifiers' states and vacuums; and the home manual's page and API (manual.py)."""
 
 import base64
 import ipaddress
@@ -20,9 +20,9 @@ from .garden import MAX_BYTES, Garden, Plans
 from .hub import Hub
 from .layout import WALL, house_layout
 from .manual import KINDS, STARTER_TASKS, Manual, ManualError, check_file
-from .readings import Area, LitterBox, Reading, Sensor, Vacuum
+from . import vesync, whisker
+from .readings import Area, LitterBox, Purifier, Reading, Sensor, Vacuum
 from .store import Store
-from .whisker import SignInNeeded, WhiskerError
 
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -70,11 +70,12 @@ def house_json(
     latest: dict[str, Reading] = {},
     boxes: dict[str, LitterBox] = {},
     garden: Garden | None = None,
+    purifiers: dict[str, Purifier] = {},
 ) -> dict:
     """The house as /api/sensors sends it: its sensors, with their latest readings, areas and details, each plan with
     its share of the wall on each side (layout.py), the details with what's placed against a wall resolved, the
-    latest state of each litter box in them that names a Litter-Robot, by its name, and where its garden is, if the
-    house file says (garden.py)."""
+    latest state of each litter box in them that names a Litter-Robot, and of each air purifier that names a Levoit
+    purifier, by its name, and where its garden is, if the house file says (garden.py)."""
     layout = house_layout(sensors, areas, details)
 
     def plan(plan):  # a dict, a list of them for a place in pieces, or None
@@ -101,6 +102,9 @@ def house_json(
         "litter_boxes": {
             name: boxes[name].to_json() if name in boxes else None for name in (details.litter_robots().values() if details else ())
         },
+        "purifiers": {
+            name: purifiers[name].to_json() if name in purifiers else None for name in (details.purifiers().values() if details else ())
+        },
         "wall": WALL,
         "garden": asdict(garden) if garden else None,
     }
@@ -112,7 +116,8 @@ class HouseServer(ThreadingHTTPServer):
     the house file changes. With a `manual` (manual.Manual), it serves the home manual too, and with an `assistant`
     (manual.Assistant), Claude for it, or `assistant_problem` says why not; `allowed_hosts` are names besides its own
     the manual answers on (known_host). With `litter` (whisker.WhiskerSource, or anything with its act(box, action)),
-    the litter boxes' robots take commands from the page."""
+    the litter boxes' robots take commands from the page, and with `purifiers` (vesync.VesyncSource, or anything with
+    its act(purifier, action, value)), the air purifiers."""
 
     daemon_threads = True
 
@@ -132,6 +137,7 @@ class HouseServer(ThreadingHTTPServer):
         assistant_problem: str | None = None,
         allowed_hosts=(),
         litter=None,
+        purifiers=None,
     ):
         super().__init__(address, Handler)
         self.hub = hub
@@ -147,6 +153,7 @@ class HouseServer(ThreadingHTTPServer):
         self.assistant_problem = assistant_problem
         self.allowed_hosts = {h.lower() for h in allowed_hosts}
         self.litter = litter
+        self.purifiers = purifiers
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -182,6 +189,9 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/litter-box" and self.server.litter:
             self._litter_command()
             return
+        if url.path == "/api/purifier" and self.server.purifiers:
+            self._purifier_command()
+            return
         if not url.path.startswith("/api/manual/") or not self.server.manual:
             self.send_error(HTTPStatus.NOT_FOUND)
             return
@@ -212,9 +222,36 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": f"{e}."}, HTTPStatus.NOT_FOUND)
         except ValueError as e:
             self._json({"error": f"{e}."}, HTTPStatus.BAD_REQUEST)
-        except SignInNeeded as e:
+        except whisker.SignInNeeded as e:
             self._json({"error": f"{e}; sign in again with python3 -m housemon --whisker-sign-in."}, HTTPStatus.BAD_GATEWAY)
-        except (WhiskerError, OSError) as e:
+        except (whisker.WhiskerError, OSError) as e:
+            self._json({"error": f"Couldn't: {e}."}, HTTPStatus.BAD_GATEWAY)
+        else:
+            self._json({"done": done})
+
+    def _purifier_command(self) -> None:
+        """Has an air purifier's Levoit purifier do something, as {"purifier": its name, "action": "power", "mode" or
+        "level", "value": true or false, a mode, or its fan's speed} asks, refused as the manual's API refuses
+        (_refused)."""
+        refused = self._refused(write=True)
+        if refused:
+            self._json({"error": refused[1]}, refused[0])
+            return
+        try:
+            body = self._read_json()
+            purifier, action = body.get("purifier"), body.get("action")
+            if not isinstance(purifier, str) or not isinstance(action, str):
+                raise ValueError('Send {"purifier": its name, "action": "power", "mode" or "level", "value": ...}')
+            done = self.server.purifiers.act(purifier, action, body.get("value"))
+        except ManualError as e:  # the body, as _read_json reads it
+            self._json({"error": str(e)}, e.status)
+        except LookupError as e:
+            self._json({"error": f"{e}."}, HTTPStatus.NOT_FOUND)
+        except ValueError as e:
+            self._json({"error": f"{e}."}, HTTPStatus.BAD_REQUEST)
+        except vesync.SignInNeeded as e:
+            self._json({"error": f"{e}; sign in again with python3 -m housemon --vesync-sign-in."}, HTTPStatus.BAD_GATEWAY)
+        except (vesync.VesyncError, OSError) as e:
             self._json({"error": f"Couldn't: {e}."}, HTTPStatus.BAD_GATEWAY)
         else:
             self._json({"done": done})
@@ -410,8 +447,14 @@ class Handler(BaseHTTPRequestHandler):
         if self.server.refresh:
             self.server.refresh()
         hub = self.server.hub
-        house = house_json(self.server.sensors, self.server.areas, self.server.details, hub.latest(), hub.litter_boxes(), self.server.garden)
-        return {**house, "vacuums": [vacuum.to_json() for vacuum in hub.vacuums()], "litter_commands": self.server.litter is not None}
+        house = house_json(
+            self.server.sensors, self.server.areas, self.server.details, hub.latest(), hub.litter_boxes(), self.server.garden,
+            hub.purifiers(),
+        )
+        return {
+            **house, "vacuums": [vacuum.to_json() for vacuum in hub.vacuums()], "litter_commands": self.server.litter is not None,
+            "purifier_commands": self.server.purifiers is not None,
+        }
 
     def _history(self, query: dict[str, list[str]]) -> None:
         try:
@@ -440,8 +483,9 @@ class Handler(BaseHTTPRequestHandler):
             while True:
                 try:
                     item = client.get(timeout=KEEPALIVE)
-                    # A reading is the stream's own kind of message, and a litter box's state and a vacuum each one of its own.
-                    kind = "event: litter-box\n" if isinstance(item, LitterBox) else "event: vacuum\n" if isinstance(item, Vacuum) else ""
+                    # A reading is the stream's own kind of message, and a litter box's state, an air purifier's and a
+                    # vacuum each one of its own.
+                    kind = {LitterBox: "event: litter-box\n", Purifier: "event: purifier\n", Vacuum: "event: vacuum\n"}.get(type(item), "")
                     message = f"{kind}data: {json.dumps(item.to_json())}\n\n"
                 except queue.Empty:
                     message = ": keepalive\n\n"

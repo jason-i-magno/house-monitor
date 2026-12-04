@@ -18,7 +18,7 @@ SIDES = ("left", "right", "back", "front")
 OPENINGS = ("door", "window", "sliding door", "garage door", "opening", "vent")
 FIXTURES = (
     "appliance", "vent", "plumbing", "fireplace", "half wall", "railing", "backflow", "valve box", "controller", "gas meter",
-    "attic vent", "litter box",
+    "attic vent", "litter box", "air purifier",
 )
 ROOF_VENTS = ("pipe", "chimney")
 # A roof vent's width and how far it stands over the roof, unless it says (MODEL_ROOF_VENT in model.js)
@@ -152,6 +152,11 @@ class Fixture:
     it faces, and at one end of that side, cabinet, the left or right as you face it, a column of two open shelves
     the cat goes in by. whisker names the Litter-Robot it is, as the Whisker app shows it: signed in to Whisker,
     its state comes from that robot (whisker.py), and until then from the simulator.
+
+    An air purifier is a round tower, as a Levoit Core is, as wide as the smaller of its width and depth, its outlet
+    a grille on top; one standing on something, as a cabinet, has the lift of that thing's top. vesync names the
+    Levoit purifier it is, as the VeSync app shows it: signed in to VeSync, its state comes from that purifier
+    (vesync.py), and until then from the simulator.
     """
 
     name: str
@@ -169,12 +174,15 @@ class Fixture:
     whisker: str | None = None
     faces: str | None = None  # the side a litter box faces, its entry or its cabinet's doors
     cabinet: str | None = None  # in a cabinet: the end of its front, "left" or "right", its shelves the cat goes in by are
+    vesync: str | None = None  # the Levoit purifier an air purifier is, by its name in the VeSync app
 
     def __post_init__(self):
         _check(self.kind, FIXTURES, "a fixture's kind")
         for field, value in (("names a Litter-Robot", self.whisker), ("faces a side", self.faces), ("is in a cabinet", self.cabinet)):
             if value is not None and self.kind != "litter box":
                 raise ValueError(f"{self.name} {field}, so it's a litter box, not a {self.kind}")
+        if self.vesync is not None and self.kind != "air purifier":
+            raise ValueError(f"{self.name} names a Levoit purifier, so it's an air purifier, not a {self.kind}")
         if self.faces is not None:
             _check(self.faces, SIDES, "the side a litter box faces")
         if self.cabinet is not None:
@@ -648,15 +656,20 @@ class Details:
         names = [p.name for p in self.proposals]
         if len(set(names)) < len(names):
             raise ValueError("two proposals have one name, so the view couldn't tell them apart")
-        # A litter box's state goes by its name, and a robot is one litter box.
-        boxes = [f for f in self.fixtures if f.kind == "litter box"]
-        for what, values in (("name", [f.name for f in boxes]), ("Litter-Robot", [f.whisker.casefold() for f in boxes if f.whisker])):
-            if len(set(values)) < len(values):
-                raise ValueError(f"two litter boxes have one {what}, so they'd show one state")
+        # A litter box's state goes by its name, and a robot is one litter box; so too an air purifier's.
+        for kind, device, of in (("litter box", "Litter-Robot", "whisker"), ("air purifier", "Levoit purifier", "vesync")):
+            things = [f for f in self.fixtures if f.kind == kind]
+            for what, values in (("name", [f.name for f in things]), (device, [getattr(f, of).casefold() for f in things if getattr(f, of)])):
+                if len(set(values)) < len(values):
+                    raise ValueError(f"two {kind}{'es' if kind.endswith('x') else 's'} have one {what}, so they'd show one state")
 
     def litter_robots(self) -> dict[str, str]:
         """Each Litter-Robot a litter box names, by its name in the Whisker app, to that litter box's name."""
         return {f.whisker: f.name for f in self.fixtures if f.kind == "litter box" and f.whisker}
+
+    def purifiers(self) -> dict[str, str]:
+        """Each Levoit purifier an air purifier names, by its name in the VeSync app, to that air purifier's name."""
+        return {f.vesync: f.name for f in self.fixtures if f.kind == "air purifier" and f.vesync}
 
     def ground(self, x, y):
         """How high the ground is at x, y on the plan, above the main floor: the grade, less what the slopes fall by

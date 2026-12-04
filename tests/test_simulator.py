@@ -7,8 +7,11 @@ import unittest
 
 from housemon import example_house
 from housemon import house as houses
-from housemon.readings import LitterBox, Plan
-from housemon.simulator import LITTER_CYCLE, LITTER_INSIDE, LITTER_WAIT, SimulatedSource, _local, _visits, ecobee_names, litter_box_at, reading_at
+from housemon.readings import LitterBox, Plan, Purifier
+from housemon.simulator import (
+    LITTER_CYCLE, LITTER_INSIDE, LITTER_WAIT, PURIFIER_FILTER_DAYS, SimulatedSource, _local, _visits, ecobee_names, litter_box_at,
+    purifier_at, reading_at,
+)
 
 HOUSE = example_house.HOUSE
 # Every house file's rooms, for the checks that hold of any: the example's, and your own if it's there.
@@ -125,6 +128,34 @@ def sunday(hour: float, weeks: int = 0) -> float:
     return _local(day + datetime.timedelta(days=(6 - day.weekday()) % 7), hour)
 
 
+class PurifierAtTest(unittest.TestCase):
+    def at(self, hour: float, day: int = 0) -> Purifier:
+        return purifier_at("Air purifier", sunday(hour) + day * 86400)
+
+    def test_is_a_pure_function_of_its_name_and_the_time(self):
+        self.assertEqual(self.at(15), self.at(15))
+        self.assertTrue(self.at(15).simulated)
+
+    def test_runs_on_auto_by_day_and_sleeps_at_night(self):
+        self.assertEqual((self.at(15).mode, self.at(15).on), ("auto", True))
+        self.assertEqual((self.at(3).mode, self.at(3).level), ("sleep", 1))
+        self.assertEqual(self.at(23).mode, "sleep")
+
+    def test_cooking_clouds_the_air_and_its_fan_follows(self):
+        clear, cooking = self.at(15), self.at(18.25)
+        self.assertLess(clear.pm25, 6)
+        self.assertGreater(cooking.pm25, 12)
+        self.assertGreater(cooking.air_quality, clear.air_quality)
+        self.assertEqual((clear.level, cooking.level), (clear.air_quality, cooking.air_quality))
+
+    def test_its_filter_wears_out_and_is_replaced(self):
+        lives = [self.at(12, day).filter for day in range(PURIFIER_FILTER_DAYS + 1)]
+        self.assertTrue(all(0 <= life <= 100 for life in lives))
+        drops = [a - b for a, b in zip(lives, lives[1:])]
+        self.assertEqual(sum(1 for d in drops if d < 0), 1)  # replaced once in its life
+        self.assertTrue(all(d <= 1 for d in drops))
+
+
 class LitterBoxAtTest(unittest.TestCase):
     def test_is_a_pure_function_of_its_name_and_the_time(self):
         t = sunday(15)
@@ -211,6 +242,22 @@ class SimulatedSourceTest(unittest.TestCase):
         self.assertEqual({i.name for i in published[:since] if isinstance(i, LitterBox)}, {"Litter-Robot"})
         self.assertGreater(len(published), since)
         self.assertFalse(any(isinstance(i, LitterBox) for i in published[since:]))
+
+    def test_run_publishes_each_air_purifier_that_names_one_but_those_read_elsewhere(self):
+        source = SimulatedSource(HOUSE[:1], interval=0.06, details=example_house.DETAILS)
+        published, stop = [], threading.Event()
+        worker = threading.Thread(target=source.run, args=(published.append, stop))
+        worker.start()
+        time.sleep(0.1)
+        source.skip_purifiers = {"Air purifier"}  # signed in to VeSync
+        time.sleep(0.07)  # the round it was set in ends
+        since = len(published)
+        time.sleep(0.15)
+        stop.set()
+        worker.join(timeout=1)
+        self.assertEqual({i.name for i in published[:since] if isinstance(i, Purifier)}, {"Air purifier"})
+        self.assertGreater(len(published), since)
+        self.assertFalse(any(isinstance(i, Purifier) for i in published[since:]))
 
     def test_run_takes_up_rooms_swapped_in(self):
         source = SimulatedSource(HOUSE, interval=0.06)
