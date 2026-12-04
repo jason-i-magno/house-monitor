@@ -7,7 +7,10 @@ holds near 68 °F on its own; follows a share of the weather outside; and can
 have a space heater, cooking or showers. The rooms themselves are a house
 file's HOUSE: example_house.py, or your own. A litter box the house file
 names a Litter-Robot for is simulated too, until Whisker reads it: a cat
-uses it four times a day, and its drawer is emptied on Sunday mornings.
+uses it four times a day, and its drawer is emptied on Sunday mornings. So
+is an air purifier it names a Levoit purifier for, until VeSync reads it: on
+auto by day, its fan following the air, which cooking clouds morning and
+evening, and asleep at night, its filter wearing out over six months.
 """
 
 import datetime
@@ -20,7 +23,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 from .details import Details
-from .readings import Area, LitterBox, Reading, Sensor
+from .readings import Area, LitterBox, Purifier, Reading, Sensor
 
 LITTER_VISITS = (7.0, 12.5, 18.0, 22.5)  # about when, in hours, a cat uses a simulated litter box each day
 LITTER_INSIDE = 2 * 60  # seconds the cat is in it, interrupting its cat sensor
@@ -28,6 +31,12 @@ LITTER_WAIT = 7 * 60  # seconds it waits after the cat sensor clears, as a Litte
 LITTER_CYCLE = 150  # seconds a clean cycle takes
 LITTER_CAPACITY = 30  # cycles its waste drawer holds, as a Litter-Robot 3 first estimates
 LITTER_EMPTIED = 10.0  # the hour on Sunday its drawer is emptied
+PURIFIER_SLEEP = (22.5, 6.5)  # the hours a simulated air purifier goes to sleep and wakes
+PURIFIER_COOKING = (7.5, 18.0)  # the hours its air clouds over, as from cooking
+PURIFIER_FILTER_DAYS = 180  # how long its filter lasts, replaced as it runs out
+# The PM2.5 in µg/m³ up to which the simulator calls the air very good, good and moderate, as the EPA's index does;
+# poor past that. (A real purifier says itself.)
+PURIFIER_QUALITY = (12, 35, 55)
 
 
 @dataclass(frozen=True)
@@ -194,6 +203,29 @@ def litter_box_at(name: str, t: float) -> LitterBox:
     return LitterBox(name, t, status, cycles, drawer, seen=t, simulated=True, last_clean=last_clean)
 
 
+def purifier_at(name: str, t: float) -> Purifier:
+    """A simulated Levoit Core 400S's state at t: on auto, its fan at the speed the air calls for, its PM2.5 a few
+    µg/m³ but for a cloud an hour or two long after each PURIFIER_COOKING; asleep from PURIFIER_SLEEP's first hour to
+    its second, its fan at its slowest; and its filter wearing out over PURIFIER_FILTER_DAYS, from a day seeded from
+    its name."""
+    local = time.localtime(t)
+    hour = local.tm_hour + local.tm_min / 60 + local.tm_sec / 3600
+    pm25 = 3 + random.Random(f"{name}:{int(t // 60)}").uniform(0, 2)
+    for at in PURIFIER_COOKING:
+        since = (hour - at) % 24
+        if since < 4:
+            pm25 += 30 * math.exp(-since / 0.6) * min(since / 0.25, 1)  # rising over a quarter hour, then clearing
+    pm25 = round(pm25)
+    quality = 1 + sum(pm25 > limit for limit in PURIFIER_QUALITY)
+    asleep = hour >= PURIFIER_SLEEP[0] or hour < PURIFIER_SLEEP[1]
+    days = PURIFIER_FILTER_DAYS
+    worn = (t / 86400 + random.Random(name).uniform(0, days)) % days
+    return Purifier(
+        name, t, online=True, on=True, mode="sleep" if asleep else "auto", level=1 if asleep else quality, levels=4,
+        filter=round(100 * (1 - worn / days)), pm25=pm25, air_quality=quality, simulated=True,
+    )
+
+
 class SimulatedSource:
     """Reports each room every `interval` seconds, staggered like real broadcasts, but the rooms whose sensor ids are
     in `skip`, which another source reads."""
@@ -211,6 +243,7 @@ class SimulatedSource:
         self.details = details
         self.skip: set[str] = set()
         self.skip_boxes: set[str] = set()  # the litter boxes another source reads, by name
+        self.skip_purifiers: set[str] = set()  # the air purifiers another source reads, by name
 
     @property
     def sensors(self) -> list[Sensor]:
@@ -227,6 +260,11 @@ class SimulatedSource:
         names = self.details.litter_robots().values() if self.details else ()
         return [name for name in names if name not in self.skip_boxes]
 
+    def purifiers(self) -> list[str]:
+        """The air purifiers it reports, by name: those naming a Levoit purifier, but those another source reads."""
+        names = self.details.purifiers().values() if self.details else ()
+        return [name for name in names if name not in self.skip_purifiers]
+
     def backfill(self, since: float, until: float, step: float) -> Iterator[Reading]:
         """The readings the simulator would have stored had it been running."""
         rooms = self.simulated()
@@ -236,14 +274,16 @@ class SimulatedSource:
                 yield reading_at(room, t)
             t += step
 
-    def run(self, publish: Callable[[Reading | LitterBox], None], stop: threading.Event) -> None:
-        """Call publish(reading) for every new reading, and publish(state) for each litter box's state once a round,
-        until stop is set. Each round goes through the rooms as they are then, so rooms swapped in while it runs, from
-        a changed house file, get their turns."""
+    def run(self, publish: Callable[[Reading | LitterBox | Purifier], None], stop: threading.Event) -> None:
+        """Call publish(reading) for every new reading, and publish(state) for each litter box's and air purifier's
+        state once a round, until stop is set. Each round goes through the rooms as they are then, so rooms swapped in
+        while it runs, from a changed house file, get their turns."""
         due = time.time()
         while True:
             for name in self.litter_boxes():
                 publish(litter_box_at(name, time.time()))
+            for name in self.purifiers():
+                publish(purifier_at(name, time.time()))
             rooms = self.simulated()
             step = self.interval / max(1, len(rooms))
             for room in rooms:

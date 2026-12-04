@@ -4,7 +4,7 @@
 
 Live temperature and humidity for every room, in a web app you run at home.
 
-For now the readings come from simulated sensors in a house: an example two-story house over a basement, with warm rooms upstairs, a cold basement, the thermostat on the main floor and a space heater in the office during the work day, or a house file of your own. Rooms with an ecobee thermostat or SmartSensor can read from it instead (see [ecobee sensors](#ecobee-sensors)), and rooms with a Govee H5075 Bluetooth thermo-hygrometer from that (see [Govee sensors](#govee-sensors)). A MOVA robot vacuum can show what it's doing and its battery (see [MOVA vacuums](#mova-vacuums)), and a Litter-Robot 3 Connect its status and how full its drawer is, and be told to clean (see [Litter-Robot](#litter-robot)).
+For now the readings come from simulated sensors in a house: an example two-story house over a basement, with warm rooms upstairs, a cold basement, the thermostat on the main floor and a space heater in the office during the work day, or a house file of your own. Rooms with an ecobee thermostat or SmartSensor can read from it instead (see [ecobee sensors](#ecobee-sensors)), and rooms with a Govee H5075 Bluetooth thermo-hygrometer from that (see [Govee sensors](#govee-sensors)). A MOVA robot vacuum can show what it's doing and its battery (see [MOVA vacuums](#mova-vacuums)), a Litter-Robot 3 Connect its status and how full its drawer is, and be told to clean (see [Litter-Robot](#litter-robot)), and a Levoit Core air purifier the air it reads and its filter's life, and be turned on or off, set to a mode or run at a speed (see [Levoit air purifiers](#levoit-air-purifiers)).
 
 It uses only the Python standard library (Python 3.10 or newer) and plain HTML, CSS and JavaScript, with no build step. Hearing Govee sensors takes one more package, [bleak](https://github.com/hbldh/bleak); without it, everything else works.
 
@@ -32,6 +32,8 @@ The first start fills an empty database with 24 hours of simulated history, so t
 | `--ecobee-sign-in` | | Sign in to ecobee, save it to `--ecobee`, list its sensors, and exit. |
 | `--mova` | `data/mova.json` | The saved MOVAhome sign-in. |
 | `--mova-sign-in` | | Sign in to MOVAhome, save it to `--mova`, list its vacuums, and exit. |
+| `--vesync` | `data/vesync.json` | The saved VeSync sign-in, for [Levoit air purifiers](#levoit-air-purifiers). |
+| `--vesync-sign-in` | | Sign in to VeSync, save it to `--vesync`, list its devices, and exit. |
 | `--uplink` | `data/uplink.json` | The house in the [cloud service](#cloud-service) to send to, and its token. |
 | `--uplink-sign-in` | | Set up the uplink, save it to `--uplink`, and exit. |
 | `--garden` | `data/garden.json` | Where the garden planner keeps what's planted in each bed. |
@@ -118,6 +120,16 @@ Without them everything else works, and the page says how to set Claude up. Only
 
 The manual's API changes things, so it answers only at this computer's own names and addresses (localhost, its IP addresses, its host name) and refuses requests from other sites' pages; a name like a `tailscale serve` address needs `--allow-host`. The garden planner's saved plans (`/api/garden`) are guarded the same way.
 
+## Levoit air purifiers
+
+An air purifier in your house file can name the Levoit Core purifier it is (`vesync="..."`, the name the VeSync app shows: a Core 200S, 300S, 400S or 600S), and its card shows what it's doing, its mode and fan speed; the air it reads, on one with an air quality sensor (all but the 200S), the PM2.5 and the air quality its light ring shows; and how much of its filter's life is left, with a warning when the air is poor or the filter needs replacing. Sign in once; it asks for the country your VeSync account is in, your email and your password:
+
+```sh
+python3 -m housemon --vesync-sign-in
+```
+
+It saves only the token VeSync gives, to `data/vesync.json` (readable only by you, and gitignored), never your password, and lists the devices it found. Then start the app: it asks VeSync how each purifier is every minute. Signed in, the card has the VeSync app's controls: turn it on or off, set it to auto, sleep or manual, and run its fan at a speed, which sets it to manual. The server has no login, so anyone who can open the page can use them; they're refused from other sites' pages, as the home manual's changes are. VeSync has no public API, so this signs in and sends commands as its app does, as Home Assistant's integration does through [pyvesync](https://github.com/webdjoe/pyvesync); it isn't official, and could stop working if VeSync changes its app. VeSync gives no refresh token, so if the sign-in lapses, the terminal says so, and it stops asking until you sign in again, which it notices without a restart.
+
 ## Your own house
 
 The simulator models a house file: `housemon/example_house.py` unless you give it your own. Copy the example to `private/house.py`, which this repo ignores, so you can keep your house in a private repo of its own there, and the app uses it in place of the example. `python3 -m unittest` runs the checks every house file must pass on it too, and any `test_*.py` you keep beside it. The server picks up changes to your house file when you reload the page, with no restart; if it doesn't load, the error goes to the terminal and the last version stays.
@@ -138,17 +150,18 @@ source ──► Hub ──► Store (SQLite)
 ```
 
 - **Source** (`simulator.py`, with the house from `house.py`, beside `ecobee.py` and `govee.py` for the rooms with real sensors): anything with a `sensors` list and a `run(publish, stop)` method that calls `publish(reading)` for each reading until `stop` is set. Every simulated value is a pure function of the room and the time, so the backfilled history matches the live readings.
-- **Hub** (`hub.py`): keeps the latest reading from each sensor, hands each one to the store, and pushes it to every connected page. A page that stops reading misses readings rather than holding up the others. It keeps what each robot vacuum last said too (`mova.py`), and pushes that to the pages, but doesn't store it.
+- **Hub** (`hub.py`): keeps the latest reading from each sensor, hands each one to the store, and pushes it to every connected page. A page that stops reading misses readings rather than holding up the others. It keeps what each robot vacuum, litter box and air purifier last said too, and pushes that to the pages, but doesn't store it.
 - **Store** (`store.py`): stores at most one reading per sensor per `--store-every` seconds, since sensors broadcast far more often than room temperatures change. History is averaged into buckets so a chart gets at most 500 points per room for any range.
 - **Server** (`server.py`):
   - `GET /`: the page.
   - `GET /api/sensors`: each room, where it is in the house, and its latest reading, plus the parts of the house with no sensor and the details the map's detailed view draws, with where its walls stand (`layout.py`), and what each robot vacuum is doing.
   - `GET /api/history?hours=24`: bucketed history.
-  - `GET /api/stream`: a Server-Sent Events stream with one JSON reading per message, and a `vacuum` event with what a robot vacuum is doing whenever it says.
+  - `GET /api/stream`: a Server-Sent Events stream with one JSON reading per message, and a `vacuum`, `litter-box` or `purifier` event with a robot vacuum's, litter box's or air purifier's state whenever it says.
   - `GET /api/garden`, `PUT /api/garden`: what's planted in each of the garden's beds, saved a bed at a time (`garden.py`).
   - `POST /api/litter-box`: has a litter box's Litter-Robot clean now or count its drawer as emptied (`whisker.py`).
+  - `POST /api/purifier`: turns an air purifier on or off, sets its mode, or runs its fan at a speed (`vesync.py`).
 - **Page** (`web/`):
-  - Room cards grouped by floor, and a card for each robot vacuum, with its battery, what it's doing, how far along a clean is, and what needs looking at. A card is flagged if its room, or vacuum, goes 5 minutes without a reading. A room's card warns while it's colder than its house file says it should get.
+  - Room cards grouped by floor, and a card for each robot vacuum, with its battery, what it's doing, how far along a clean is, and what needs looking at; for each litter box, with its robot's status and drawer; and for each air purifier, with the air it reads, its filter and its controls. A card is flagged if its room, or vacuum, goes 5 minutes without a reading. A room's card warns while it's colder than its house file says it should get.
   - A house map: a floor plan of each level, or a 3D view of the house you can drag, or turn with shift and the arrow keys, to turn and tilt, from any side, above or below, whole or cut away to any level, with each room colored by its temperature on a gradient (blue colder, red warmer, through gray at a comfortable 68 °F) and the outside temperature in its corner and as the tint of its background. Its detailed view shows the house as it looks, with its doors, windows, vents, appliances, closets, roof and yard: whole from outside, or cut away to any level, as it is or with a change you're thinking of making, and zoomed with the scroll wheel, about the pointer, with the + and − keys, or in on whatever you double-click, and panned by dragging with shift or the right button held, or with two fingers on a touch screen. The button beside the views makes the map full screen.
   - A garden planner, on a page of its own (`garden.html`, linked from the top of the house page, and from each bed in the map's detailed view: click it, tap it twice, or press Enter on it), for each of your planted beds (in soil or mulch), drawn to scale a square foot at a time, with the beds beside it, as a vegetable garden's with paths between, drawn and planted together as they lie, from about 50 vegetables, herbs, fruits and flowers (`web/plants.json`): pick one and click, tap or drag across squares to plant it, drag a plant to move it, or use the arrow keys. It says how much room each plant takes, its height, the sun and water it needs, when to start, plant and harvest it from your frost dates, whether it's food, and which plants it grows well with or is best kept from. For the bed it notes neighbors that clash or help, plants getting less sun than they need, worked out from the shade your house, trees and fences cast in each month, tall plants shading short ones, plants that want very different water, and what water your sprinklers or drip line put on it. A calendar shows each plant's season, and a list what's coming up. Plans are saved on the server, so every device sees the same ones.
   - Temperature and humidity charts for 6 hours to 30 days, with a hover or keyboard readout and a table view. Unheated spaces like the garage get a temperature chart of their own. Click a room in a chart's legend to hide or show its line.

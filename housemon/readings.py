@@ -123,6 +123,46 @@ class LitterBox:
         return {**asdict(self), "text": text, "attention": attention}
 
 
+# The air quality a Levoit purifier's light ring shows, as it reports it, blue to red.
+AIR_QUALITY = {1: "Very good", 2: "Good", 3: "Moderate", 4: "Poor"}
+PURIFIER_MODES = {"auto": "Auto", "manual": "Manual", "sleep": "Sleep", "turbo": "Turbo", "pet": "Pet"}
+FILTER_LOW = 10  # percent of a purifier's filter's life left at which it needs replacing soon
+
+
+@dataclass(frozen=True)
+class Purifier:
+    """An air purifier's latest state: a Levoit purifier's, as VeSync's cloud reports it, or the simulator's. Not a
+    reading of a room, so not stored."""
+
+    name: str  # the air purifier in the house file's details it is
+    ts: float  # Unix time, seconds, when it was read
+    online: bool  # its cloud can reach it
+    on: bool
+    mode: str  # as "auto", "sleep" or "manual" (PURIFIER_MODES)
+    level: int  # its fan's speed, from 1 to levels, as it runs now, auto setting it too; 0 if it doesn't say
+    levels: int  # how many speeds its fan has
+    filter: int | None = None  # percent of its filter's life left
+    pm25: int | None = None  # µg/m³, from its air quality sensor, if it has one
+    air_quality: int | None = None  # 1 to 4 (AIR_QUALITY), as its light ring shows, from its sensor
+    simulated: bool = False  # made up by the simulator, not read from a purifier
+
+    def to_json(self) -> dict:
+        """Its state, with what it's doing in words, its air quality's, whether its filter needs replacing soon, and
+        whether it needs seeing to: offline, its filter, or poor air."""
+        if not self.online:
+            text = "Offline"
+        elif not self.on:
+            text = "Off"
+        else:
+            mode = PURIFIER_MODES.get(self.mode, self.mode.capitalize() or "On")
+            text = f"{mode}, fan {self.level}" if self.level and self.mode != "sleep" else mode
+        filter_low = self.filter is not None and self.filter <= FILTER_LOW
+        return {
+            **asdict(self), "text": text, "quality": AIR_QUALITY.get(self.air_quality or 0), "filter_low": filter_low,
+            "attention": not self.online or filter_low or self.air_quality == 4,
+        }
+
+
 @dataclass(frozen=True)
 class VacuumPart:
     """A part of a robot vacuum it counts down the life of: one to replace, as a brush, or to clean, as its sensors."""

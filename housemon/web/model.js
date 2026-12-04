@@ -41,6 +41,16 @@
  *   last_clean: number | null, text: string, attention: boolean,
  * }} LitterBoxState
  */
+/**
+ * An air purifier's state: whether it's on, its mode and fan, its filter, and the air its sensor reads, if it has
+ * one, with what it's doing in words, the air quality's, whether its filter needs replacing soon and whether it needs
+ * seeing to.
+ * @typedef {{
+ *   name: string, ts: number, online: boolean, on: boolean, mode: string, level: number, levels: number,
+ *   filter: number | null, pm25: number | null, air_quality: number | null, simulated: boolean, text: string,
+ *   quality: string | null, filter_low: boolean, attention: boolean,
+ * }} PurifierState
+ */
 /** @typedef {{name: string, left: number, replace: boolean}} VacuumPart */
 /** @typedef {{progress: number | null, minutes: number | null, area: number | null}} VacuumClean */
 /**
@@ -70,10 +80,10 @@
  * @typedef {{
  *   name: string,
  *   kind: "appliance" | "vent" | "plumbing" | "fireplace" | "half wall" | "railing" | "backflow" | "valve box"
- *     | "controller" | "gas meter" | "attic vent" | "litter box",
+ *     | "controller" | "gas meter" | "attic vent" | "litter box" | "air purifier",
  *   room: string | null, x: number, y: number, width: number, depth: number, height: number, lift: number,
  *   finish: Finish, known: boolean, against: Side[], whisker: string | null, faces: Side | null,
- *   cabinet: "left" | "right" | null,
+ *   cabinet: "left" | "right" | null, vesync: string | null,
  * }} Fixture
  */
 /**
@@ -170,11 +180,13 @@
 /**
  * The house, from /api/sensors: its sensors with their latest readings, areas, details, the walls' thickness in feet,
  * each litter box's latest state by name (null before its first), whether the server sends their robots commands
- * (signed in to Whisker; the cloud service never does, so leaves it out), what each robot vacuum is doing, and where
- * its garden is, if the house file says.
+ * (signed in to Whisker; the cloud service never does, so leaves it out), each air purifier's latest state by name
+ * and whether it sends their purifiers commands (signed in to VeSync; a house from before purifiers has neither), what
+ * each robot vacuum is doing, and where its garden is, if the house file says.
  * @typedef {{
  *   sensors: Sensor[], areas: Area[], details: Details | null, wall: number,
- *   litter_boxes: Record<string, LitterBoxState | null>, litter_commands?: boolean, vacuums: Vacuum[],
+ *   litter_boxes: Record<string, LitterBoxState | null>, litter_commands?: boolean,
+ *   purifiers?: Record<string, PurifierState | null>, purifier_commands?: boolean, vacuums: Vacuum[],
  *   garden: Garden | null,
  * }} House
  */
@@ -389,7 +401,7 @@ const MODEL_KINDS = {
   door: "Door", window: "Window", "sliding door": "Sliding door", "garage door": "Garage door", opening: "Opening",
   vent: "Vent", appliance: "Appliance", plumbing: "Plumbing", fireplace: "Fireplace", "half wall": "Half wall", railing: "Railing", porch: "Porch", patio: "Patio", deck: "Deck", driveway: "Driveway", walk: "Walk", bed: "Bed",
   deciduous: "Tree", evergreen: "Evergreen tree", backflow: "Backflow preventer", "valve box": "Valve box", controller: "Sprinkler controller", "gas meter": "Gas meter",
-  "attic vent": "Attic vent", pipe: "Roof vent", chimney: "Chimney", "litter box": "Litter box",
+  "attic vent": "Attic vent", pipe: "Roof vent", chimney: "Chimney", "litter box": "Litter box", "air purifier": "Air purifier",
 };
 const MODEL_GROUPS = ["Doors and windows", "Vents", "Appliances", "Plumbing", "Fireplaces", "Half walls", "Railings", "Closets", "Steps", "Roof", "Yard", "Sprinklers"];
 // Each side of a plan as a line: the axis it runs along, where it is across
@@ -2346,8 +2358,8 @@ function backflow(mesh, C, f) {
 // from the wall it's against, across its middle and from low on it to a little over halfway up. A backflow
 // preventer is pipes, and a valve box is sunk in the ground, its lid just over it. A gas meter is its box on its
 // riser, a pipe up out of the ground under its middle, its foot sunk so it's not in the ground's plane, and its top
-// inside the box. An attic vent is its box with its slats (atticVent), and a litter box its base and globe
-// (litterBox).
+// inside the box. An attic vent is its box with its slats (atticVent), a litter box its base and globe
+// (litterBox), and an air purifier a round tower (airPurifier).
 // A register set in the corner of its floor and the wall it stands against, its grille sloping from the floor out
 // in the room up to the wall, as high as its height.
 /** @param {Mesh} mesh @param {ModelColors} C @param {SceneFixture} f */
@@ -2479,10 +2491,25 @@ function litterCabinet(mesh, C, f, faces) {
   for (const [z0, z1] of [[kick, middle - 0.04], [middle + 0.04, top]]) panel([shelves[0] + m, shelves[1] - m], [z0, z1], [-0.01, 0.015], C.black);
 }
 
+// An air purifier, as a Levoit Core is: a round tower in its finish, as wide as the smaller of the box's sides and
+// standing from just under its bottom, so not in the plane of what it stands on, and its outlet a dark grille on top,
+// in from its edge and standing just over it.
+/** @param {Mesh} mesh @param {ModelColors} C @param {SceneFixture} f */
+function airPurifier(mesh, C, f) {
+  const at = [(f.x0 + f.x1) / 2, (f.y0 + f.y1) / 2];
+  const r = Math.min(f.x1 - f.x0, f.y1 - f.y0) / 2;
+  round(mesh, at, r, f.z0 - 0.01, f.z1, C[f.finish] ?? C.white, f.item.id, false, 16);
+  round(mesh, at, 0.8 * r, f.z1 - 0.02, f.z1 + 0.01, C.grille, f.item.id, false, 16);
+}
+
 /** @param {Mesh} mesh @param {ModelColors} C @param {SceneFixture} f */
 function fixture(mesh, C, f) {
   if (f.kind === "litter box") {
     litterBox(mesh, C, f);
+    return;
+  }
+  if (f.kind === "air purifier") {
+    airPurifier(mesh, C, f);
     return;
   }
   if (f.kind === "attic vent") {
