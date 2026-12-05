@@ -8,7 +8,7 @@ const STALE_AFTER = 5 * 60;
 const PART_LOW = 15;
 const SQUARE_FEET = 10.7639; // in a square meter, as a vacuum reports the area it's cleaned
 const LITTER_CONFIRM_MS = 5000; // how long Reset drawer waits for its second press
-const LITTER_SAID_MS = 30000; // how long a litter box's card says what came of a command
+const SAID_MS = 30000; // how long a litter box's or air purifier's card says what came of a command
 const RANGES = [
   { label: "6 h", hours: 6 },
   { label: "24 h", hours: 24 },
@@ -78,6 +78,12 @@ const LABEL_SPOTS = [[0.5, 0.5], [0.5, 0.25], [0.5, 0.75], [0.25, 0.5], [0.75, 0
  * came of it, for a while.
  * @typedef {{name: string, where: string | null, latest: LitterBoxState | null, card: HTMLElement, busy?: boolean,
  *   said?: {text: string, error: boolean} | null, saidTimer?: number}} LitterBox
+ */
+/**
+ * An air purifier: its latest state, its card, and while a command to it is on its way, busy, and after it, what came
+ * of it, for a while.
+ * @typedef {{name: string, where: string | null, latest: PurifierState | null, card: HTMLElement, busy?: boolean,
+ *   said?: {text: string, error: boolean} | null, saidTimer?: number}} PurifierCard
  */
 /** @typedef {Vacuum & {card: HTMLElement}} VacuumCard */
 /** @typedef {[number, number, number | null]} HistoryPoint a bucket's time, temperature in °C and humidity */
@@ -171,7 +177,8 @@ const LABEL_SPOTS = [[0.5, 0.5], [0.5, 0.25], [0.5, 0.75], [0.25, 0.5], [0.75, 0
 /** @typedef {"plan" | "3d" | "model"} MapView */
 /**
  * @typedef {{
- *   sensors: Room[], hideSimulated: boolean, litterBoxes: LitterBox[], litterCommands: boolean, vacuums: VacuumCard[],
+ *   sensors: Room[], hideSimulated: boolean, litterBoxes: LitterBox[], litterCommands: boolean,
+ *   purifiers: PurifierCard[], purifierCommands: boolean, vacuums: VacuumCard[],
  *   areas: Area[],
  *   details: Details | null, wall: number | null, hours: number, history: HistoryData | null, charts: Chart[],
  *   historyRequest: number, map: HouseMap, mapView: MapView, mapAngle: number, mapFull: boolean, mapTilt: number,
@@ -192,6 +199,9 @@ const state = {
   // latest state, or null before the first
   litterBoxes: [],
   litterCommands: false, // whether the server sends the litter boxes' robots commands (signed in to Whisker)
+  // [{name, where, latest, card}]: the air purifiers that name a Levoit purifier, as the litter boxes are
+  purifiers: [],
+  purifierCommands: false, // whether the server sends them commands (signed in to VeSync)
   vacuums: [], // [{id, name, state, battery, ts, error, card}]: what each robot vacuum is doing, if the server has any
   areas: [], // [{name, floor, plan, part_of}]: parts of the house with no sensor
   details: null, // the doors, windows, roof, yard and more for the detailed view (housemon/details.py), if any
@@ -349,6 +359,10 @@ function renderRooms() {
   if (state.litterBoxes.length) {
     const grid = el("div", { class: "room-grid" }, ...state.litterBoxes.map(litterBoxCard));
     root.append(el("section", { class: "floor" }, el("h2", {}, state.litterBoxes.length > 1 ? "Litter boxes" : "Litter box"), grid));
+  }
+  if (state.purifiers.length) {
+    const grid = el("div", { class: "room-grid" }, ...state.purifiers.map(purifierCard));
+    root.append(el("section", { class: "floor" }, el("h2", {}, state.purifiers.length > 1 ? "Air purifiers" : "Air purifier"), grid));
   }
   if (state.vacuums.length) {
     const grid = el("div", { class: "room-grid" }, ...state.vacuums.map(vacuumCard));
@@ -535,6 +549,7 @@ function updateRooms() {
     /** @type {Element} */ (stale.lastElementChild).textContent = `No reading for ${duration(age)}`;
   }
   updateLitterBoxes(now);
+  updatePurifiers(now);
   updateVacuums(now);
   // A level whose rooms are all hidden goes too, and the toggle shows only while there's something to hide.
   for (const section of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#rooms .floor"))) {
@@ -542,7 +557,7 @@ function updateRooms() {
       .every((card) => card.hidden);
   }
   /** @type {HTMLElement} */ (document.getElementById("simulated")).hidden =
-    ![...state.sensors, ...state.litterBoxes].some((s) => s.latest?.simulated);
+    ![...state.sensors, ...state.litterBoxes, ...state.purifiers].some((s) => s.latest?.simulated);
 }
 
 // --- Litter boxes --------------------------------------------------------
@@ -618,7 +633,7 @@ async function litterCommand(box, action) {
   box.saidTimer = setTimeout(() => {
     box.said = null;
     updateLitterBoxes(Date.now() / 1000);
-  }, LITTER_SAID_MS);
+  }, SAID_MS);
   updateLitterBoxes(Date.now() / 1000);
 }
 
@@ -695,6 +710,174 @@ function onLitterBox(litter) {
   const box = state.litterBoxes.find((b) => b.name === litter.name);
   if (!box) return;
   box.latest = litter;
+  updateRooms();
+  drawMapSoon(); // its readout
+}
+
+// --- Air purifiers ---------------------------------------------------------
+
+// Whether an air purifier is hidden: its latest state made up by the simulator, while those are hidden.
+/** @param {PurifierCard} purifier */
+function hiddenPurifier(purifier) {
+  return state.hideSimulated && Boolean(purifier.latest?.simulated);
+}
+
+// An air purifier's card: what it's doing, the air its sensor reads, its filter, and its buttons, as the VeSync app's:
+// on or off, its mode, and its fan's speed, the speeds made as its state says how many it has (updatePurifiers).
+/** @param {PurifierCard} purifier */
+function purifierCard(purifier) {
+  const power = el("button", { type: "button", class: "toggle power" }, "Turn off");
+  power.addEventListener("click", () => purifierCommand(purifier, "power", !purifier.latest?.on));
+  const modes = el("div", { class: "segmented modes", role: "group", "aria-label": "Mode" }, ...["auto", "sleep", "manual"].map((mode) => {
+    const button = el("button", { type: "button", "data-mode": mode }, mode[0].toUpperCase() + mode.slice(1));
+    button.addEventListener("click", () => purifierCommand(purifier, "mode", mode));
+    return button;
+  }));
+  purifier.card = el(
+    "article",
+    { class: "room purifier" },
+    el("h3", {}, purifier.name),
+    el("p", { class: "status" }, el("span", { class: "icon", "aria-hidden": "true", hidden: "" }, "⚠"), el("span", { class: "text" }, "–")),
+    el("p", { class: "air", hidden: "" }),
+    el("p", { class: "filter", hidden: "" }),
+    el("div", { class: "gauge", "aria-hidden": "true", hidden: "" }, el("span")),
+    el("p", { class: "meta updated-at" }),
+    el("p", { class: "meta device" }),
+    el("p", { class: "stale", hidden: "" }, el("span", { class: "icon", "aria-hidden": "true" }, "⚠"), el("span")),
+    el(
+      "div",
+      { class: "purifier-actions", hidden: "" },
+      el("span", { class: "meta", "aria-hidden": "true" }, "Power"), power,
+      el("span", { class: "meta", "aria-hidden": "true" }, "Mode"), modes,
+      el("span", { class: "meta", "aria-hidden": "true" }, "Fan"), el("div", { class: "segmented fan", role: "group", "aria-label": "Fan speed" }),
+    ),
+    el("p", { class: "meta said", role: "status" }),
+  );
+  return purifier.card;
+}
+
+// Has an air purifier turn on or off ("power", true or false), go to a mode ("mode") or run its fan at a speed
+// ("level"), through the server, and says on its card what came of it. Its new state comes as the server polls it
+// again just after.
+/** @param {PurifierCard} purifier @param {string} action @param {boolean | string | number} value */
+async function purifierCommand(purifier, action, value) {
+  purifier.busy = true;
+  purifier.said = { text: "Sending…", error: false };
+  clearTimeout(purifier.saidTimer);
+  updatePurifiers(Date.now() / 1000);
+  try {
+    const response = await fetch("api/purifier", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ purifier: purifier.name, action, value }),
+    });
+    /** @type {{done?: string, error?: string}} */
+    const answer = await response.json().catch(() => ({}));
+    purifier.said = response.ok && answer.done
+      ? { text: `${answer.done}.`, error: false }
+      : { text: answer.error || `Couldn't: the house monitor answered ${response.status}.`, error: true };
+  } catch {
+    purifier.said = { text: "Couldn't reach the house monitor.", error: true };
+  }
+  purifier.busy = false;
+  purifier.saidTimer = setTimeout(() => {
+    purifier.said = null;
+    updatePurifiers(Date.now() / 1000);
+  }, SAID_MS);
+  updatePurifiers(Date.now() / 1000);
+}
+
+// The air an air purifier's sensor reads, in words: its PM2.5 and the air quality its light ring shows, as far as it
+// says.
+/** @param {PurifierState} p */
+function airText(p) {
+  return [p.pm25 != null ? `PM2.5 ${p.pm25} µg/m³` : "", p.quality ?? ""].filter(Boolean).join(" · ");
+}
+
+// Each air purifier's card: what it's doing, with a warning sign when it needs seeing to, the air, with one beside poor
+// air, its filter's life left, in words and a gauge, how old its state is, and its buttons, each showing which is set.
+/** @param {number} now */
+function updatePurifiers(now) {
+  for (const purifier of state.purifiers) {
+    const card = purifier.card;
+    const p = purifier.latest;
+    card.hidden = hiddenPurifier(purifier);
+    const [icon, text, air, filter, gauge, updatedAt, device, stale, actions, power, modes, fan, said] = /** @type {HTMLElement[]} */ (
+      [".status .icon", ".status .text", ".air", ".filter", ".gauge", ".updated-at", ".device", ".stale", ".purifier-actions", ".power", ".modes", ".fan", ".said"]
+        .map((s) => card.querySelector(s))
+    );
+    // Its buttons, where the server can send it commands and its state is the purifier's, not made up
+    actions.hidden = !(state.purifierCommands && p && !p.simulated);
+    said.hidden = !purifier.said;
+    said.replaceChildren(...(purifier.said
+      ? [...(purifier.said.error ? [el("span", { class: "icon", "aria-hidden": "true" }, "⚠ ")] : []), purifier.said.text]
+      : []));
+    if (!p) {
+      text.textContent = "No state yet";
+      continue;
+    }
+    if (fan.childElementCount !== p.levels) {
+      fan.replaceChildren(...Array.from({ length: p.levels }, (_, i) => {
+        const button = el("button", { type: "button", "aria-label": `Fan speed ${i + 1}` }, String(i + 1));
+        button.addEventListener("click", () => purifierCommand(purifier, "level", i + 1));
+        return button;
+      }));
+    }
+    // Off, only its power button works; offline, none do; and none while a command's on its way.
+    power.textContent = p.on ? "Turn off" : "Turn on";
+    /** @type {HTMLButtonElement} */ (power).disabled = Boolean(purifier.busy) || !p.online;
+    for (const button of /** @type {NodeListOf<HTMLButtonElement>} */ (modes.querySelectorAll("button"))) {
+      button.setAttribute("aria-pressed", String(p.on && p.mode === button.dataset.mode));
+      button.disabled = Boolean(purifier.busy) || !p.online || !p.on;
+    }
+    [...fan.children].forEach((button, i) => {
+      button.setAttribute("aria-pressed", String(p.on && p.mode === "manual" && p.level === i + 1));
+      /** @type {HTMLButtonElement} */ (button).disabled = Boolean(purifier.busy) || !p.online || !p.on;
+    });
+    for (const button of actions.querySelectorAll("button")) button.title = !p.online ? `${purifier.name} is offline` : "";
+    icon.hidden = p.online; // its air and filter have their own
+    text.textContent = p.text;
+    air.hidden = !airText(p);
+    air.replaceChildren(...(p.air_quality === 4 ? [el("span", { class: "icon", "aria-hidden": "true" }, "⚠")] : []), airText(p));
+    filter.hidden = gauge.hidden = p.filter == null;
+    filter.replaceChildren(...(p.filter_low ? [el("span", { class: "icon", "aria-hidden": "true" }, "⚠")] : []),
+      p.filter == null ? "" : `Filter ${p.filter}% left${p.filter_low ? ": replace it soon" : ""}`);
+    /** @type {HTMLElement} */ (gauge.firstElementChild).style.width = `${Math.min(Math.max(p.filter ?? 0, 0), 100)}%`;
+    const age = now - p.ts;
+    updatedAt.textContent = `Updated ${ago(age)}`;
+    const details = purifier.where ? [purifier.where] : [];
+    if (p.simulated) details.push("Simulated");
+    device.replaceChildren(...details.flatMap((text, i) => [i ? " · " : "", el("span", { class: "nowrap" }, text)]));
+    const isStale = age > STALE_AFTER;
+    card.classList.toggle("is-stale", isStale);
+    stale.hidden = !isStale;
+    /** @type {Element} */ (stale.lastElementChild).textContent = `No update for ${duration(age)}`;
+  }
+}
+
+// An air purifier's readout, below its name and kind in the detailed view's: what it's doing, the air, its filter, and
+// how old they are.
+/** @param {PurifierCard} purifier */
+function purifierReadout(purifier) {
+  const p = hiddenPurifier(purifier) ? null : purifier.latest;
+  if (!p) return [el("div", { class: "time" }, "No state yet")];
+  const now = Date.now() / 1000;
+  const rows = [
+    el("div", { class: "row" }, ...(!p.online ? [el("span", { class: "warning", "aria-hidden": "true" }, "⚠")] : []), el("strong", {}, p.text)),
+    ...(p.pm25 != null ? [el("div", { class: "row" }, el("strong", {}, `${p.pm25} µg/m³`), el("span", { class: "name" }, "PM2.5"))] : []),
+    ...(p.quality ? [el("div", { class: "row" }, ...(p.air_quality === 4 ? [el("span", { class: "warning", "aria-hidden": "true" }, "⚠")] : []), el("span", { class: "name" }, `Air ${p.quality.toLowerCase()}`))] : []),
+    ...(p.filter != null ? [el("div", { class: "row" }, ...(p.filter_low ? [el("span", { class: "warning", "aria-hidden": "true" }, "⚠")] : []), el("strong", {}, `${p.filter}%`), el("span", { class: "name" }, "Filter left"))] : []),
+    el("div", { class: "time" }, `Updated ${ago(now - p.ts)}`),
+  ];
+  if (now - p.ts > STALE_AFTER) {
+    rows.push(el("div", { class: "stale" }, el("span", { class: "icon", "aria-hidden": "true" }, "⚠"), `No update for ${duration(now - p.ts)}`));
+  }
+  return rows;
+}
+
+/** @param {PurifierState} latest */
+function onPurifier(latest) {
+  const purifier = state.purifiers.find((p) => p.name === latest.name);
+  if (!purifier) return;
+  purifier.latest = latest;
   updateRooms();
   drawMapSoon(); // its readout
 }
@@ -2274,9 +2457,13 @@ function renderMapTooltip() {
   // Anchored, so drawn: a room in the floor plan or 3D view, or a part of the detailed view.
   const item = sensor ? null : /** @type {DrawnModelLayout} */ (layout).item(state.mapFocus);
   const box = item && state.litterBoxes.find((b) => b.name === item.name && item.kind === MODEL_KINDS["litter box"]);
+  const purifier = item && state.purifiers.find((p) => p.name === item.name && item.kind === MODEL_KINDS["air purifier"]);
   tooltip.replaceChildren(...(sensor
     ? roomReadout(sensor)
-    : [...modelReadout(/** @type {Item} */ (item)), ...(box ? litterBoxReadout(box) : []), ...(bed ? [el("div", { class: "hint" }, MAP_OPEN_HINT[input])] : [])]));
+    : [
+      ...modelReadout(/** @type {Item} */ (item)), ...(box ? litterBoxReadout(box) : []), ...(purifier ? purifierReadout(purifier) : []),
+      ...(bed ? [el("div", { class: "hint" }, MAP_OPEN_HINT[input])] : []),
+    ]));
   tooltip.hidden = false;
   // Beside the room if there's room, else below it, else above it.
   const [w, h, gap] = [tooltip.offsetWidth, tooltip.offsetHeight, 8];
@@ -2329,8 +2516,8 @@ async function loadSensors() {
   const response = await fetch("api/sensors");
   /** @type {House} */
   const house = await response.json();
-  // Each sensor becomes a room, its latest reading set just below and its card made in renderRooms, as each vacuum's
-  // and litter box's card is.
+  // Each sensor becomes a room, its latest reading set just below and its card made in renderRooms, as each vacuum's,
+  // litter box's and air purifier's card is.
   ({
     sensors: state.sensors, areas: state.areas = [], details: state.details = null, wall: state.wall = null,
     vacuums: state.vacuums = [],
@@ -2338,6 +2525,12 @@ async function loadSensors() {
   state.litterCommands = Boolean(house.litter_commands);
   state.litterBoxes = Object.entries(house.litter_boxes ?? {}).map(([name, latest]) => {
     return /** @type {LitterBox} */ ({
+      name, where: state.details?.fixtures.find((f) => f.name === name)?.room ?? null, latest,
+    });
+  });
+  state.purifierCommands = Boolean(house.purifier_commands);
+  state.purifiers = Object.entries(house.purifiers ?? {}).map(([name, latest]) => {
+    return /** @type {PurifierCard} */ ({
       name, where: state.details?.fixtures.find((f) => f.name === name)?.room ?? null, latest,
     });
   });
@@ -2417,6 +2610,7 @@ function connect() {
   };
   stream.onmessage = (event) => onReading(JSON.parse(event.data));
   stream.addEventListener("litter-box", (event) => onLitterBox(JSON.parse(event.data)));
+  stream.addEventListener("purifier", (event) => onPurifier(JSON.parse(event.data)));
   stream.addEventListener("vacuum", (event) => onVacuum(JSON.parse(event.data)));
 }
 

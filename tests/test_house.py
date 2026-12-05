@@ -805,6 +805,15 @@ class KindsTest(unittest.TestCase):
                 Details(lot=((0, 0), (10, 0), (10, 10)), grade=0, fixtures=(box, other))
         details = Details(lot=((0, 0), (10, 0), (10, 10)), grade=0, fixtures=(box, dataclasses.replace(box, name="Plain box", whisker=None)))
         self.assertEqual(details.litter_robots(), {"Litter-Robot": "Litter box"})
+        with self.assertRaises(ValueError):
+            Fixture("Fan", "appliance", "Office", 0, 0, 1, 1, 3, vesync="Air purifier")  # only an air purifier is one
+        purifier = Fixture("Purifier", "air purifier", "Office", 0, 0, 0.9, 0.9, 1.71, vesync="Air purifier")
+        for other in (purifier, dataclasses.replace(purifier, name="Upstairs purifier", vesync="AIR PURIFIER")):
+            with self.assertRaises(ValueError):  # one name, or one purifier, for two
+                Details(lot=((0, 0), (10, 0), (10, 10)), grade=0, fixtures=(purifier, other))
+        plain = dataclasses.replace(purifier, name="Plain purifier", vesync=None)
+        details = Details(lot=((0, 0), (10, 0), (10, 10)), grade=0, fixtures=(box, purifier, plain))
+        self.assertEqual(details.purifiers(), {"Air purifier": "Purifier"})
         RoofVent("Chimney", 0, 0, kind="chimney", width=1.1, height=2.8, finish="window-border")
         for wrong in ({"kind": "flue"}, {"finish": "red"}, {"width": 0}, {"height": -1}):
             with self.assertRaises(ValueError, msg=wrong):

@@ -13,7 +13,8 @@ from housemon.details import Details, Finish, Fixture, Opening, Roof
 from housemon.garden import Garden, Plans
 from housemon.hub import Hub
 from housemon.layout import house_layout
-from housemon.readings import Area, LitterBox, Plan, Reading, Sensor, Vacuum
+from housemon import vesync
+from housemon.readings import Area, LitterBox, Plan, Purifier, Reading, Sensor, Vacuum
 from housemon.server import HouseServer, house_json
 from housemon.example_house import HOUSE
 from housemon.store import Store
@@ -34,6 +35,20 @@ class FakeLitter:
         return "Started a clean cycle"
 
 
+class FakePurifiers:
+    """Stands in for vesync.VesyncSource's act: records what it's asked, and does it, or raises `error`."""
+
+    def __init__(self, error: Exception | None = None):
+        self.error = error
+        self.calls: list[tuple[str, str, object]] = []
+
+    def act(self, purifier: str, action: str, value) -> str:
+        self.calls.append((purifier, action, value))
+        if self.error:
+            raise self.error
+        return "Set its fan to 3"
+
+
 class ServerTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -47,7 +62,10 @@ class ServerTest(unittest.TestCase):
             finishes={"Office": Finish("carpet")},
             roofs=(Roof("Roof", 0, 0, 60, 50, eave=9, peak=14, ridge="x"),),
             openings=(Opening("Office door", "door", "Office", "front", 1, 3, 6.67),),
-            fixtures=(Fixture("Litter box", "litter box", "Office", 1, 1, 2, 2.25, 2.5, whisker="Litter-Robot"),),
+            fixtures=(
+                Fixture("Litter box", "litter box", "Office", 1, 1, 2, 2.25, 2.5, whisker="Litter-Robot"),
+                Fixture("Purifier", "air purifier", "Office", 4, 1, 0.9, 0.9, 1.71, vesync="Air purifier"),
+            ),
         )
         self.server = HouseServer(("127.0.0.1", 0), self.hub, self.store, self.sensors, self.areas, self.details)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -135,6 +153,14 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(state.to_json()["text"], "Drawer almost full, 2 cycles left")
         self.assertEqual(self.store.latest(), {})  # only readings are stored
 
+    def test_sensors_include_each_air_purifiers_latest_state(self):
+        self.assertEqual(json.loads(self.get("/api/sensors")[2])["purifiers"], {"Purifier": None})
+        state = Purifier("Purifier", time.time(), True, True, "auto", 2, 4, 80, 14, 2)
+        self.hub.publish(state)
+        self.hub.publish(Purifier("Gone", time.time(), True, False, "auto", 0, 4))  # from before the house file changed
+        self.assertEqual(json.loads(self.get("/api/sensors")[2])["purifiers"], {"Purifier": state.to_json()})
+        self.assertEqual(self.store.latest(), {})  # only readings are stored
+
     def test_details_place_things_against_walls(self):
         office = next(s for s in self.sensors if s.name == "Office")
         details = replace(self.details, fixtures=(Fixture("Desk", "appliance", "Office", 4, 4, 3, 2, 2.5, against=("right",)),),
@@ -210,6 +236,40 @@ class ServerTest(unittest.TestCase):
         status, body = self.request("POST", "/api/litter-box", command, {})
         self.assertEqual((status, json.loads(body)), (200, {"done": "Started a clean cycle"}))
         self.assertEqual(litter.calls, [("Litter box", "clean")])
+
+    def test_air_purifier_commands_go_to_its_purifier(self):
+        command = json.dumps({"purifier": "Purifier", "action": "level", "value": 3}).encode()
+        self.assertEqual(self.request("POST", "/api/purifier", command, {})[0], 404)  # not signed in to VeSync
+        self.assertFalse(json.loads(self.get("/api/sensors")[2])["purifier_commands"])
+        self.server.purifiers = purifiers = FakePurifiers()
+        self.assertTrue(json.loads(self.get("/api/sensors")[2])["purifier_commands"])
+        status, body = self.request("POST", "/api/purifier", command, {})
+        self.assertEqual((status, json.loads(body)), (200, {"done": "Set its fan to 3"}))
+        self.assertEqual(purifiers.calls, [("Purifier", "level", 3)])
+
+    def test_air_purifier_commands_refuse_other_sites_and_forms_and_say_why_they_fail(self):
+        self.server.purifiers = purifiers = FakePurifiers()
+        command = json.dumps({"purifier": "Purifier", "action": "power", "value": False}).encode()
+        for headers, status in [({"Origin": "https://evil.example"}, 403), ({"Host": "evil.example"}, 403), ({"Content-Type": "text/plain"}, 415)]:
+            with self.subTest(headers=headers):
+                self.assertEqual(self.request("POST", "/api/purifier", command, headers)[0], status)
+        self.assertEqual(purifiers.calls, [])
+        for error, status, said in [
+            (LookupError("no air purifier 'Purifier' names a Levoit purifier"), 404, "names a Levoit purifier"),
+            (ValueError("a mode is auto, sleep, manual"), 400, "a mode is"),
+            (vesync.VesyncError("Purifier is off: turn it on first"), 502, "Couldn't: Purifier is off: turn it on first."),
+            (vesync.SignInNeeded("VeSync no longer takes the saved sign-in"), 502, "--vesync-sign-in"),
+            (OSError("network is down"), 502, "network is down"),
+        ]:
+            with self.subTest(error=error):
+                self.server.purifiers = FakePurifiers(error)
+                status_got, body = self.request("POST", "/api/purifier", command, {})
+                self.assertEqual(status_got, status)
+                self.assertIn(said, json.loads(body)["error"])
+        self.server.purifiers = FakePurifiers()
+        for body in (b"[]", b"not json", json.dumps({"purifier": "Purifier"}).encode()):
+            with self.subTest(body=body):
+                self.assertEqual(self.request("POST", "/api/purifier", body, {})[0], 400)
 
     def test_litter_box_commands_refuse_other_sites_and_forms(self):
         self.server.litter = litter = FakeLitter()
@@ -298,6 +358,17 @@ class ServerTest(unittest.TestCase):
         self.hub.publish(state)
         lines = [response.readline() for _ in range(3)]
         self.assertEqual(lines[1:], [b"event: litter-box\n", b"data: " + json.dumps(state.to_json()).encode() + b"\n"])
+        conn.close()
+
+    def test_stream_pushes_each_air_purifiers_state(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        conn.request("GET", "/api/stream")
+        response = conn.getresponse()
+        self.assertEqual(response.readline(), b"retry: 3000\n")
+        state = Purifier("Purifier", time.time(), True, True, "sleep", 1, 4, 80, 3, 1)
+        self.hub.publish(state)
+        lines = [response.readline() for _ in range(3)]
+        self.assertEqual(lines[1:], [b"event: purifier\n", b"data: " + json.dumps(state.to_json()).encode() + b"\n"])
         conn.close()
 
     def test_vacuums_come_with_the_house_and_down_the_stream(self):
