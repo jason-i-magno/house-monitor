@@ -194,6 +194,7 @@ DETAILS = Details(
         Fixture("Fireplace", "fireplace", "Living room", 15, 12.8, 5, 1.75, 4.5, finish="brick", against=("front",)),  # beside the window
         Fixture("Air conditioner", "appliance", None, -4, 15, 2.75, 2.75, 2.8, lift=0.2, finish="steel"),
         Fixture("Gas meter", "gas meter", None, -0.8, 11, 0.8, 1, 1.3, lift=1.8, finish="steel"),  # on the left wall
+        Fixture("Electric meter", "electric meter", None, -0.75, 9.2, 0.75, 0.9, 1.2, lift=3.9, finish="steel", xcel=True),  # beside it
         # Supply registers in the floors, and the bathroom's ceiling fan
         Fixture("Upstairs bedroom register", "vent", "Upstairs bedroom", 7, 0.6, 1, 0.33, 0.05, finish="grille"),
         Fixture("Front bedroom register", "vent", "Front bedroom", 7, 13.1, 1, 0.33, 0.05, finish="grille"),

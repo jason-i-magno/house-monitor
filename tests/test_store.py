@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from housemon.readings import Reading
+from housemon.readings import ElectricMeter, Reading
 from housemon.store import Store
 
 
@@ -133,6 +133,21 @@ class StoreTest(unittest.TestCase):
         check = sqlite3.connect(path)
         self.assertIn("readings_by_time", {row[1] for row in check.execute("PRAGMA index_list(readings)")})
         check.close()
+
+    def test_an_electric_meters_readings_are_thinned_and_its_first_of_a_day_found(self):
+        meter = lambda ts, kwh, simulated=False: ElectricMeter("Meter", ts, 500, kwh, simulated=simulated)
+        self.assertIsNone(self.store.first_electric("Meter", 0))
+        self.assertTrue(self.store.add_electric(meter(900, 5000.0, simulated=True)))  # the simulator's, before signing in
+        stored = [self.store.add_electric(meter(1000 + 10 * i, 100.0 + i)) for i in range(7)]
+        self.assertEqual(stored, [True, False, False, False, False, False, True])
+        self.assertEqual(self.store.first_electric("Meter", 800), (1000, 100.0))  # but the simulator's
+        self.assertEqual(self.store.first_electric("Meter", 1001), (1060, 106.0))
+        self.assertIsNone(self.store.first_electric("Other", 0))
+        self.store.close()
+        self.store = Store(self.path, min_interval=60)
+        self.assertFalse(self.store.add_electric(meter(1100, 110.0)))  # its clock resumes from the database
+        self.assertEqual(self.store.first_electric("Meter", 800), (1000, 100.0))
+        self.assertEqual(self.store.latest(), {})  # not a room's
 
     def test_history_can_leave_the_simulators_readings_out(self):
         self.store.add_many([

@@ -796,7 +796,7 @@ class KindsTest(unittest.TestCase):
         for wrong in ({"faces": "up"}, {"cabinet": "front"}):
             with self.assertRaises(ValueError, msg=wrong):
                 Fixture("Litter box", "litter box", "Office", 0, 0, 2.25, 3.75, 2.9, **wrong)
-        for field in ({"faces": "left"}, {"cabinet": "right"}):  # only a litter box faces one way or sits in a cabinet
+        for field in ({"faces": "left"}, {"cabinet": "right"}):  # only a litter box, or a meter, faces one way, or sits in a cabinet
             with self.assertRaises(ValueError, msg=field):
                 Fixture("Dryer", "appliance", "Office", 0, 0, 2, 2, 3, **field)
         box = Fixture("Litter box", "litter box", "Office", 0, 0, 2, 2.25, 2.5, whisker="Litter-Robot")
@@ -814,6 +814,15 @@ class KindsTest(unittest.TestCase):
         plain = dataclasses.replace(purifier, name="Plain purifier", vesync=None)
         details = Details(lot=((0, 0), (10, 0), (10, 10)), grade=0, fixtures=(box, purifier, plain))
         self.assertEqual(details.purifiers(), {"Air purifier": "Purifier"})
+        meter = Fixture("Meter", "electric meter", None, -0.75, 0, 0.75, 0.9, 1.2, lift=4, finish="steel", faces="left", xcel=True)
+        with self.assertRaises(ValueError):
+            dataclasses.replace(meter, room="Office")  # on the house's wall outside, as a gas meter is
+        with self.assertRaises(ValueError):
+            Fixture("Panel", "appliance", None, -0.5, 0, 0.5, 1, 2, xcel=True)  # only an electric meter is the Xcel meter
+        with self.assertRaises(ValueError):  # one meter is signed in to
+            Details(lot=((0, 0), (10, 0), (10, 10)), grade=0, fixtures=(meter, dataclasses.replace(meter, name="Other meter")))
+        details = Details(lot=((0, 0), (10, 0), (10, 10)), grade=0, fixtures=(meter, dataclasses.replace(meter, name="Old meter", xcel=False)))
+        self.assertEqual(details.electric_meters(), ["Meter"])
         RoofVent("Chimney", 0, 0, kind="chimney", width=1.1, height=2.8, finish="window-border")
         for wrong in ({"kind": "flue"}, {"finish": "red"}, {"width": 0}, {"height": -1}):
             with self.assertRaises(ValueError, msg=wrong):

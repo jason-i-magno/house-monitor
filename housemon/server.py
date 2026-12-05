@@ -1,5 +1,5 @@
-"""The web app: static files, a JSON API, and a Server-Sent Events stream of live readings, litter boxes' and air
-purifiers' states and vacuums; and the home manual's page and API (manual.py)."""
+"""The web app: static files, a JSON API, and a Server-Sent Events stream of live readings, litter boxes', air
+purifiers' and electric meters' states and vacuums; and the home manual's page and API (manual.py)."""
 
 import base64
 import ipaddress
@@ -21,7 +21,7 @@ from .hub import Hub
 from .layout import WALL, house_layout
 from .manual import KINDS, STARTER_TASKS, Manual, ManualError, check_file
 from . import vesync, whisker
-from .readings import Area, LitterBox, Purifier, Reading, Sensor, Vacuum
+from .readings import Area, ElectricMeter, LitterBox, Purifier, Reading, Sensor, Vacuum
 from .store import Store
 
 STATIC = {
@@ -71,11 +71,13 @@ def house_json(
     boxes: dict[str, LitterBox] = {},
     garden: Garden | None = None,
     purifiers: dict[str, Purifier] = {},
+    meters: dict[str, ElectricMeter] = {},
 ) -> dict:
     """The house as /api/sensors sends it: its sensors, with their latest readings, areas and details, each plan with
     its share of the wall on each side (layout.py), the details with what's placed against a wall resolved, the
-    latest state of each litter box in them that names a Litter-Robot, and of each air purifier that names a Levoit
-    purifier, by its name, and where its garden is, if the house file says (garden.py)."""
+    latest state of each litter box in them that names a Litter-Robot, of each air purifier that names a Levoit
+    purifier, and the latest reading of the electric meter that's the Xcel meter, by its name, and where its garden
+    is, if the house file says (garden.py)."""
     layout = house_layout(sensors, areas, details)
 
     def plan(plan):  # a dict, a list of them for a place in pieces, or None
@@ -104,6 +106,9 @@ def house_json(
         },
         "purifiers": {
             name: purifiers[name].to_json() if name in purifiers else None for name in (details.purifiers().values() if details else ())
+        },
+        "electric_meters": {
+            name: meters[name].to_json() if name in meters else None for name in (details.electric_meters() if details else ())
         },
         "wall": WALL,
         "garden": asdict(garden) if garden else None,
@@ -449,7 +454,7 @@ class Handler(BaseHTTPRequestHandler):
         hub = self.server.hub
         house = house_json(
             self.server.sensors, self.server.areas, self.server.details, hub.latest(), hub.litter_boxes(), self.server.garden,
-            hub.purifiers(),
+            hub.purifiers(), hub.electric_meters(),
         )
         return {
             **house, "vacuums": [vacuum.to_json() for vacuum in hub.vacuums()], "litter_commands": self.server.litter is not None,
@@ -483,9 +488,12 @@ class Handler(BaseHTTPRequestHandler):
             while True:
                 try:
                     item = client.get(timeout=KEEPALIVE)
-                    # A reading is the stream's own kind of message, and a litter box's state, an air purifier's and a
-                    # vacuum each one of its own.
-                    kind = {LitterBox: "event: litter-box\n", Purifier: "event: purifier\n", Vacuum: "event: vacuum\n"}.get(type(item), "")
+                    # A reading is the stream's own kind of message, and a litter box's state, an air purifier's, an
+                    # electric meter's reading and a vacuum each one of its own.
+                    kind = {
+                        LitterBox: "event: litter-box\n", Purifier: "event: purifier\n", ElectricMeter: "event: electric-meter\n",
+                        Vacuum: "event: vacuum\n",
+                    }.get(type(item), "")
                     message = f"{kind}data: {json.dumps(item.to_json())}\n\n"
                 except queue.Empty:
                     message = ": keepalive\n\n"

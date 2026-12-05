@@ -1,11 +1,12 @@
-"""SQLite storage for readings, numbered in the order they're stored, for the uplink to send them in."""
+"""SQLite storage for readings, numbered in the order they're stored, for the uplink to send them in, and for an electric
+meter's, for its use each day to be reckoned from."""
 
 import sqlite3
 import threading
 from collections.abc import Iterable
 from pathlib import Path
 
-from .readings import Reading
+from .readings import ElectricMeter, Reading
 
 TABLE = """
 CREATE TABLE IF NOT EXISTS readings (
@@ -25,6 +26,18 @@ INDEX = "CREATE INDEX IF NOT EXISTS readings_by_time ON readings (ts)"
 UPLINK = "CREATE TABLE IF NOT EXISTS uplink (url TEXT PRIMARY KEY, sent INTEGER NOT NULL)"
 
 COLUMNS = "sensor_id, ts, temperature_c, humidity, battery, rssi, simulated"
+# An electric meter's readings, thinned as the rooms' are: its power, W, and kWh delivered and received, all told.
+ELECTRIC = """
+CREATE TABLE IF NOT EXISTS electric (
+    meter TEXT NOT NULL,
+    ts REAL NOT NULL,
+    watts REAL NOT NULL,
+    delivered REAL NOT NULL,
+    received REAL,
+    simulated INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (meter, ts)
+)
+"""
 
 
 class Store:
@@ -50,12 +63,14 @@ class Store:
         self._db.execute(TABLE)
         self._db.execute(INDEX)
         self._db.execute(UPLINK)
+        self._db.execute(ELECTRIC)
         notnull = {name: notnull for _, name, _, notnull, *_ in self._db.execute("PRAGMA table_info(readings)")}
         if "simulated" not in notnull:
             self._mark_simulated()
         if notnull["humidity"] or "seq" not in notnull:
             self._rebuild()
         self._last_stored = dict(self._db.execute("SELECT sensor_id, MAX(ts) FROM readings GROUP BY sensor_id"))
+        self._last_electric = dict(self._db.execute("SELECT meter, MAX(ts) FROM electric GROUP BY meter"))
 
     def _mark_simulated(self) -> None:
         """Mark which readings the simulator made, in a database from before they were marked: every one with a
@@ -112,6 +127,30 @@ class Store:
             self._db.executemany(f"INSERT OR REPLACE INTO readings ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
         for sensor_id, ts, *_ in rows:
             self._last_stored[sensor_id] = max(ts, self._last_stored.get(sensor_id, ts))
+
+    def add_electric(self, meter: ElectricMeter) -> bool:
+        """Store an electric meter's reading unless this meter's was stored too recently, as add does a room's."""
+        with self._lock:
+            last = self._last_electric.get(meter.name)
+            if last is not None and meter.ts - last < self.min_interval:
+                return False
+            with self._db:
+                self._db.execute(
+                    "INSERT OR REPLACE INTO electric (meter, ts, watts, delivered, received, simulated) VALUES (?, ?, ?, ?, ?, ?)",
+                    (meter.name, meter.ts, meter.watts, meter.delivered, meter.received, int(meter.simulated)),
+                )
+            self._last_electric[meter.name] = max(meter.ts, last if last is not None else meter.ts)
+            return True
+
+    def first_electric(self, meter: str, since: float) -> tuple[float, float] | None:
+        """The first reading stored of an electric meter's since a time, as its time and the kWh delivered by then,
+        but the simulator's, whose meter isn't the real one; or None."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT ts, delivered FROM electric WHERE meter = ? AND ts >= ? AND NOT simulated ORDER BY ts LIMIT 1",
+                (meter, since),
+            ).fetchone()
+        return None if row is None else (row[0], row[1])
 
     def is_empty(self) -> bool:
         with self._lock:

@@ -7,10 +7,10 @@ import unittest
 
 from housemon import example_house
 from housemon import house as houses
-from housemon.readings import LitterBox, Plan, Purifier
+from housemon.readings import ElectricMeter, LitterBox, Plan, Purifier
 from housemon.simulator import (
-    LITTER_CYCLE, LITTER_INSIDE, LITTER_WAIT, PURIFIER_FILTER_DAYS, SimulatedSource, _local, _visits, ecobee_names, litter_box_at,
-    purifier_at, reading_at,
+    LITTER_CYCLE, LITTER_INSIDE, LITTER_WAIT, METER_FROM, PURIFIER_FILTER_DAYS, SimulatedSource, _local, _visits, ecobee_names,
+    electric_meter_at, litter_box_at, purifier_at, reading_at,
 )
 
 HOUSE = example_house.HOUSE
@@ -156,6 +156,38 @@ class PurifierAtTest(unittest.TestCase):
         self.assertTrue(all(d <= 1 for d in drops))
 
 
+class ElectricMeterAtTest(unittest.TestCase):
+    def at(self, hour: float, day: int = 0) -> ElectricMeter:
+        return electric_meter_at("Electric meter", sunday(hour) + day * 86400)
+
+    def test_is_a_pure_function_of_its_name_and_the_time(self):
+        self.assertEqual(self.at(15), self.at(15))
+        self.assertTrue(self.at(15).simulated)
+        self.assertNotEqual(self.at(15).delivered, electric_meter_at("Other meter", sunday(15)).delivered)
+
+    def test_draws_more_for_cooking_and_the_laundry_than_overnight(self):
+        night = self.at(3).watts
+        self.assertLess(night, 1000)
+        self.assertGreater(self.at(17.75).watts, night + 1500)  # cooking dinner
+        self.assertGreater(self.at(11.5, day=-1).watts, night + 2000)  # the dryer, on Saturday
+
+    def test_its_count_only_climbs_and_today_starts_at_midnight(self):
+        times = [sunday(0) + 600 * i for i in range(-6 * 24, 6 * 24)]  # Saturday and Sunday, every 10 minutes
+        meters = [electric_meter_at("Electric meter", t) for t in times]
+        counts = [m.delivered for m in meters]
+        self.assertEqual(counts, sorted(counts))
+        before, after = electric_meter_at("Electric meter", sunday(0) - 1), electric_meter_at("Electric meter", sunday(0) + 1)
+        self.assertAlmostEqual(after.delivered - before.delivered, 0, places=2)
+        self.assertEqual((after.since, round(after.today, 2)), (sunday(0), 0))
+        self.assertGreater(before.today, 10)  # a day's use
+        self.assertAlmostEqual(before.today, before.delivered - electric_meter_at("Electric meter", before.since).delivered, places=2)
+        # The same before the day its count starts from as after
+        start = _local(METER_FROM, 0)
+        around = [electric_meter_at("Electric meter", start + dt).delivered for dt in (-3600, -1, 1, 3600)]
+        self.assertEqual(around, sorted(around))
+        self.assertAlmostEqual(around[1], around[2], places=2)
+
+
 class LitterBoxAtTest(unittest.TestCase):
     def test_is_a_pure_function_of_its_name_and_the_time(self):
         t = sunday(15)
@@ -258,6 +290,22 @@ class SimulatedSourceTest(unittest.TestCase):
         self.assertEqual({i.name for i in published[:since] if isinstance(i, Purifier)}, {"Air purifier"})
         self.assertGreater(len(published), since)
         self.assertFalse(any(isinstance(i, Purifier) for i in published[since:]))
+
+    def test_run_publishes_the_electric_meter_but_while_its_read_elsewhere(self):
+        source = SimulatedSource(HOUSE[:1], interval=0.06, details=example_house.DETAILS)
+        published, stop = [], threading.Event()
+        worker = threading.Thread(target=source.run, args=(published.append, stop))
+        worker.start()
+        time.sleep(0.1)
+        source.skip_meters = {"Electric meter"}  # signed in to the Xcel meter
+        time.sleep(0.07)  # the round it was set in ends
+        since = len(published)
+        time.sleep(0.15)
+        stop.set()
+        worker.join(timeout=1)
+        self.assertEqual({i.name for i in published[:since] if isinstance(i, ElectricMeter)}, {"Electric meter"})
+        self.assertGreater(len(published), since)
+        self.assertFalse(any(isinstance(i, ElectricMeter) for i in published[since:]))
 
     def test_run_takes_up_rooms_swapped_in(self):
         source = SimulatedSource(HOUSE, interval=0.06)

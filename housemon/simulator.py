@@ -10,7 +10,10 @@ names a Litter-Robot for is simulated too, until Whisker reads it: a cat
 uses it four times a day, and its drawer is emptied on Sunday mornings. So
 is an air purifier it names a Levoit purifier for, until VeSync reads it: on
 auto by day, its fan following the air, which cooking clouds morning and
-evening, and asleep at night, its filter wearing out over six months.
+evening, and asleep at night, its filter wearing out over six months. So is
+the electric meter it says is the Xcel meter, until the meter's read: the
+house drawing a few hundred watts, more for lights, cooking, the dishes, the
+furnace's blower on a cold morning and the laundry on Saturdays.
 """
 
 import datetime
@@ -23,7 +26,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 from .details import Details
-from .readings import Area, LitterBox, Purifier, Reading, Sensor
+from .readings import Area, ElectricMeter, LitterBox, Purifier, Reading, Sensor
 
 LITTER_VISITS = (7.0, 12.5, 18.0, 22.5)  # about when, in hours, a cat uses a simulated litter box each day
 LITTER_INSIDE = 2 * 60  # seconds the cat is in it, interrupting its cat sensor
@@ -37,6 +40,7 @@ PURIFIER_FILTER_DAYS = 180  # how long its filter lasts, replaced as it runs out
 # The PM2.5 in µg/m³ up to which the simulator calls the air very good, good and moderate, as the EPA's index does;
 # poor past that. (A real purifier says itself.)
 PURIFIER_QUALITY = (12, 35, 55)
+METER_FROM = datetime.date(2026, 1, 1)  # the day a simulated electric meter counts from, its count seeded from its name
 
 
 @dataclass(frozen=True)
@@ -226,6 +230,58 @@ def purifier_at(name: str, t: float) -> Purifier:
     )
 
 
+def _meter_watts(minute: int, weekday: int) -> float:
+    """What a simulated house draws, W, through a minute of a local day, counted from its midnight: what's always on,
+    a refrigerator cycling, lights in the morning and evening, cooking before each PURIFIER_COOKING, the dishwasher
+    after dinner, the furnace's blower while it's cold out, as outdoor_f has it, and the laundry on Saturday mornings."""
+    hour = minute / 60
+    watts = 250.0
+    watts += 150 if minute % 40 < 15 else 0
+    watts += 350 if 6.5 <= hour < 8.5 or 17 <= hour < 23 else 0
+    watts += 1800 if any(at - 0.5 <= hour < at for at in PURIFIER_COOKING) else 0
+    watts += 1200 if 19.5 <= hour < 20.5 else 0
+    cold = min(max((45 - outdoor_f(hour)) / 20, 0.0), 1.0)
+    watts += 450 if minute % 30 < round(30 * cold) else 0
+    if weekday == 5:
+        watts += 500 if 10 <= hour < 11 else 2800 if 11 <= hour < 12 else 0  # the washer, then the dryer
+    return watts
+
+
+@functools.cache
+def _meter_day(weekday: int) -> tuple[float, ...]:
+    """The kWh a simulated house has used by the start of each minute of a local day, as long as 25 hours."""
+    used = [0.0]
+    for minute in range(25 * 60):
+        used.append(used[-1] + _meter_watts(minute, weekday) / 60000)
+    return tuple(used)
+
+
+def _meter_used(day: datetime.date) -> float:
+    """The kWh a simulated house uses over a whole local day, a day of 23 or 25 hours as long as it is."""
+    minutes = round((_local(day + datetime.timedelta(days=1), 0) - _local(day, 0)) / 60)
+    return _meter_day(day.weekday())[minutes]
+
+
+def electric_meter_at(name: str, t: float) -> ElectricMeter:
+    """A simulated electric meter's reading at t: what the house draws then (_meter_watts), give or take, and its
+    count of kWh delivered, all told, from a start seeded from its name on METER_FROM, adding up each day's use, so it
+    only climbs; and today's, from midnight."""
+    day = datetime.date.fromtimestamp(t)
+    midnight = _local(day, 0)
+    minutes = (t - midnight) / 60
+    whole = min(int(minutes), 25 * 60 - 1)
+    watts = _meter_watts(whole, day.weekday())
+    today = _meter_day(day.weekday())[whole] + (minutes - whole) * watts / 60000
+    days = (day - METER_FROM).days
+    between = (METER_FROM + datetime.timedelta(days=n) for n in range(min(days, 0), max(days, 0)))
+    before = sum(_meter_used(d) for d in between) * (1 if days >= 0 else -1)
+    start = random.Random(name).uniform(20000, 40000)
+    noise = random.Random(f"{name}:{int(t // 30)}").uniform(-30, 30)
+    return ElectricMeter(
+        name, t, round(watts + noise), round(start + before + today, 3), today=round(today, 3), since=midnight, simulated=True,
+    )
+
+
 class SimulatedSource:
     """Reports each room every `interval` seconds, staggered like real broadcasts, but the rooms whose sensor ids are
     in `skip`, which another source reads."""
@@ -244,6 +300,7 @@ class SimulatedSource:
         self.skip: set[str] = set()
         self.skip_boxes: set[str] = set()  # the litter boxes another source reads, by name
         self.skip_purifiers: set[str] = set()  # the air purifiers another source reads, by name
+        self.skip_meters: set[str] = set()  # the electric meters another source reads, by name
 
     @property
     def sensors(self) -> list[Sensor]:
@@ -265,6 +322,11 @@ class SimulatedSource:
         names = self.details.purifiers().values() if self.details else ()
         return [name for name in names if name not in self.skip_purifiers]
 
+    def electric_meters(self) -> list[str]:
+        """The electric meters it reports, by name: the one that's the Xcel meter, unless another source reads it."""
+        names = self.details.electric_meters() if self.details else ()
+        return [name for name in names if name not in self.skip_meters]
+
     def backfill(self, since: float, until: float, step: float) -> Iterator[Reading]:
         """The readings the simulator would have stored had it been running."""
         rooms = self.simulated()
@@ -274,9 +336,9 @@ class SimulatedSource:
                 yield reading_at(room, t)
             t += step
 
-    def run(self, publish: Callable[[Reading | LitterBox | Purifier], None], stop: threading.Event) -> None:
-        """Call publish(reading) for every new reading, and publish(state) for each litter box's and air purifier's
-        state once a round, until stop is set. Each round goes through the rooms as they are then, so rooms swapped in
+    def run(self, publish: Callable[[Reading | LitterBox | Purifier | ElectricMeter], None], stop: threading.Event) -> None:
+        """Call publish(reading) for every new reading, and publish(state) for each litter box's, air purifier's and
+        electric meter's state once a round, until stop is set. Each round goes through the rooms as they are then, so rooms swapped in
         while it runs, from a changed house file, get their turns."""
         due = time.time()
         while True:
@@ -284,6 +346,8 @@ class SimulatedSource:
                 publish(litter_box_at(name, time.time()))
             for name in self.purifiers():
                 publish(purifier_at(name, time.time()))
+            for name in self.electric_meters():
+                publish(electric_meter_at(name, time.time()))
             rooms = self.simulated()
             step = self.interval / max(1, len(rooms))
             for room in rooms:
