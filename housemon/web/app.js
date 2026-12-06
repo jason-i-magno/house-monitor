@@ -2458,7 +2458,7 @@ function inside([px, py], polygon) {
 function roomChip(root, sensor, [x, y], compact) {
   const reading = sensor.reading;
   const group = svg("g", { "data-sensor": sensor.id });
-  const rect = svg("rect", { rx: 6, fill: "var(--surface)", stroke: "var(--border)" });
+  const chip = svg("path", { fill: "var(--surface)", stroke: "var(--border)" });
   const value = svg("text", { x, y: compact ? y + 4.5 : y - 3, "text-anchor": "middle", class: "chip-value" });
   value.textContent = reading ? `${fahrenheit(reading.temperature_c).toFixed(1)}°` : "–";
   if (reading && isStale(reading)) {
@@ -2468,12 +2468,12 @@ function roomChip(root, sensor, [x, y], compact) {
   }
   const name = svg("text", { x, y: y + 12, "text-anchor": "middle", class: "chip-name" });
   name.textContent = sensor.name;
-  group.append(rect, value, ...(compact ? [] : [name]));
+  group.append(chip, value, ...(compact ? [] : [name]));
   root.append(group);
   const width = Math.max(value.getComputedTextLength(), compact ? 0 : name.getComputedTextLength()) + (compact ? 12 : 16);
   const height = compact ? 22 : 38;
   const box = { x: x - width / 2, y: y - height / 2, width, height };
-  for (const [key, v] of Object.entries(box)) rect.setAttribute(key, String(v));
+  chip.setAttribute("d", smoothRect(box.x, box.y, width, height, 6));
   return [group, box];
 }
 

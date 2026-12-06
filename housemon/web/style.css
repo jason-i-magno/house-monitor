@@ -110,6 +110,25 @@
   --garden-plant: #52514e;
   --garden-harvest: #d98a2b;
   --garden-frost: #2a78d6;
+  /* Corners, each named by the radius it has as a round one. Where they're squircles (below), each runs --corner-run
+     times as far along its sides, so it looks as rounded, as smoothRect draws them in SVG (model.js, CORNER_RUN). */
+  --corner-run: 1;
+  --radius-2: calc(2px * var(--corner-run));
+  --radius-3: calc(3px * var(--corner-run));
+  --radius-4: calc(4px * var(--corner-run));
+  --radius-6: calc(6px * var(--corner-run));
+  --radius-8: calc(8px * var(--corner-run));
+  --radius-12: calc(12px * var(--corner-run));
+}
+
+/* Every rounded corner a squircle where the browser draws them (Chromium, so far; others keep round ones): its curve
+   starting from straight where it leaves a side, and bending more toward its middle, where a round corner's bends all
+   at once, so a side runs on into it without a kink in its curvature (G2, where a circle's arc is only G1). */
+@supports (corner-shape: squircle) {
+  :root { --corner-run: 1.6; }
+  *, ::before, ::after { corner-shape: squircle; }
+  /* The browser's own focus ring stays round, so with squircles a solid one, as the page's others, which follows them. */
+  :focus-visible { outline: 2px solid var(--text-secondary); outline-offset: 2px; }
 }
 
 @media (prefers-color-scheme: dark) {
@@ -263,6 +282,7 @@ h1 .logo { width: 1.25em; height: 1.25em; margin-right: 0.3em; vertical-align: -
   width: 8px;
   height: 8px;
   border-radius: 50%;
+  corner-shape: round; /* a circle, with no straight side to run into it, its curvature the same all round */
   background: var(--text-muted);
 }
 
@@ -297,7 +317,7 @@ h1 .logo { width: 1.25em; height: 1.25em; margin-right: 0.3em; vertical-align: -
 .room {
   padding: 14px 16px;
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-12);
   background: var(--surface);
 }
 
@@ -367,10 +387,10 @@ h1 .logo { width: 1.25em; height: 1.25em; margin-right: 0.3em; vertical-align: -
   height: 6px;
   margin-top: 6px;
   overflow: hidden;
-  border-radius: 3px;
+  border-radius: var(--radius-3);
   background: var(--grid);
 }
-.vacuum .gauge span { display: block; height: 100%; border-radius: 3px; background: var(--text-secondary); }
+.vacuum .gauge span { display: block; height: 100%; border-radius: var(--radius-3); background: var(--text-secondary); }
 .room.is-stale .progress, .room.is-stale .gauge { opacity: 0.45; }
 
 /* A vacuum's notes: its error, its dock and its parts running low, each with the warning icon. */
@@ -394,10 +414,10 @@ h1 .logo { width: 1.25em; height: 1.25em; margin-right: 0.3em; vertical-align: -
   height: 6px;
   margin-top: 6px;
   overflow: hidden;
-  border-radius: 3px;
+  border-radius: var(--radius-3);
   background: var(--grid);
 }
-.litter-box .gauge span { display: block; height: 100%; border-radius: 3px; background: var(--text-secondary); }
+.litter-box .gauge span { display: block; height: 100%; border-radius: var(--radius-3); background: var(--text-secondary); }
 .litter-box .cycles { margin-top: 6px; }
 .litter-box .updated-at, .litter-box .last-clean { margin-top: 0; }
 .room.is-stale .status, .room.is-stale .drawer, .room.is-stale .gauge { opacity: 0.45; }
@@ -415,10 +435,10 @@ h1 .logo { width: 1.25em; height: 1.25em; margin-right: 0.3em; vertical-align: -
   height: 6px;
   margin-top: 6px;
   overflow: hidden;
-  border-radius: 3px;
+  border-radius: var(--radius-3);
   background: var(--grid);
 }
-.purifier .gauge span { display: block; height: 100%; border-radius: 3px; background: var(--text-secondary); }
+.purifier .gauge span { display: block; height: 100%; border-radius: var(--radius-3); background: var(--text-secondary); }
 .purifier .updated-at { margin-top: 6px; }
 .room.is-stale .air, .room.is-stale .filter { opacity: 0.45; }
 /* A purifier's card takes its section's whole row, for its controls: each a row, its name beside it. */
@@ -451,7 +471,7 @@ h1 .logo { width: 1.25em; height: 1.25em; margin-right: 0.3em; vertical-align: -
 .filters button, .segmented button, .turns button, .coverage button, .toggle {
   padding: 6px 12px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-8);
   background: var(--surface);
   color: var(--text-secondary);
   font: inherit;
@@ -467,13 +487,46 @@ h1 .logo { width: 1.25em; height: 1.25em; margin-right: 0.3em; vertical-align: -
   font-weight: 600;
 }
 
+/* Check boxes drawn by the page, not the browser, so their corners are its own: ticked, filled with a tick cut out. */
+input[type="checkbox"] {
+  appearance: none;
+  display: inline-grid;
+  flex: none;
+  place-content: center;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1.5px solid var(--text-muted);
+  border-radius: var(--radius-4);
+  background: var(--surface);
+  cursor: pointer;
+}
+input[type="checkbox"]::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  background: var(--surface);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M1.6 5.3 4 7.6 8.4 2.7' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  visibility: hidden;
+}
+input[type="checkbox"]:hover { border-color: var(--text-secondary); }
+input[type="checkbox"]:checked { border-color: var(--text-secondary); background: var(--text-secondary); }
+input[type="checkbox"]:checked::before { visibility: visible; }
+input[type="checkbox"]:focus-visible { outline: 2px solid var(--text-secondary); outline-offset: 2px; }
+input[type="checkbox"]:disabled { cursor: default; opacity: 0.5; }
+/* Where the system sets the colors, the browser's own, which it draws in them. */
+@media (forced-colors: active) {
+  input[type="checkbox"] { appearance: auto; }
+  input[type="checkbox"]::before { display: none; }
+}
+
 /* Charts */
 
 .chart {
   margin: 0 0 16px;
   padding: 16px;
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-12);
   background: var(--surface);
   transition: opacity 0.2s;
 }
@@ -511,7 +564,7 @@ h1 .logo { width: 1.25em; height: 1.25em; margin-right: 0.3em; vertical-align: -
   margin: -2px -4px;
   padding: 2px 4px;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--radius-4);
   background: none;
   color: inherit;
   font: inherit;
@@ -527,7 +580,7 @@ h1 .logo { width: 1.25em; height: 1.25em; margin-right: 0.3em; vertical-align: -
 .plot { position: relative; }
 .plot > svg { display: block; width: 100%; overflow: visible; touch-action: pan-y; }
 .plot > svg:focus { outline: none; }
-.plot > svg:focus-visible { outline: 2px solid var(--text-secondary); outline-offset: 4px; border-radius: 4px; }
+.plot > svg:focus-visible { outline: 2px solid var(--text-secondary); outline-offset: 4px; border-radius: var(--radius-4); }
 
 .plot .tick { fill: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .plot .empty { fill: var(--text-muted); font-size: 13px; }
@@ -538,7 +591,7 @@ h1 .logo { width: 1.25em; height: 1.25em; margin-right: 0.3em; vertical-align: -
   min-width: 150px;
   padding: 8px 10px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-8);
   background: var(--surface);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
   font-size: 0.8125rem;
@@ -614,7 +667,7 @@ h1 .logo { width: 1.25em; height: 1.25em; margin-right: 0.3em; vertical-align: -
   align-items: center;
   padding: 5px 7px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-8);
   background: var(--surface);
   color: var(--text-secondary);
   cursor: pointer;
@@ -641,8 +694,8 @@ h1 .logo { width: 1.25em; height: 1.25em; margin-right: 0.3em; vertical-align: -
 .map.is-full .plot > svg, .map.is-full .plot > canvas { touch-action: none; } /* a drag tilts, with no page to scroll */
 html.map-full { overflow: hidden; }
 .map .plot { margin-top: 12px; }
-.map .plot > svg { border-radius: 8px; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
-.map .plot > canvas { display: block; width: 100%; border-radius: 8px; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+.map .plot > svg { border-radius: var(--radius-8); touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+.map .plot > canvas { display: block; width: 100%; border-radius: var(--radius-8); touch-action: pan-y; user-select: none; -webkit-user-select: none; }
 .map .plot > canvas:focus { outline: none; }
 .map .plot > canvas:focus-visible { outline: 2px solid var(--text-secondary); outline-offset: 4px; }
 .map .note { margin: 24px 0; color: var(--text-muted); font-size: 0.8125rem; text-align: center; }
@@ -676,14 +729,14 @@ html.map-full { overflow: hidden; }
   gap: 6px;
   padding: 1px 8px;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-6);
   background: var(--surface);
   color: var(--text-secondary);
   font-size: 0.8125rem;
 }
 
 .map .outside strong { color: var(--text-primary); }
-.map .outside .swatch { width: 10px; height: 10px; border-radius: 2px; box-shadow: inset 0 0 0 1px var(--border); }
+.map .outside .swatch { width: 10px; height: 10px; border-radius: var(--radius-2); box-shadow: inset 0 0 0 1px var(--border); }
 .map .outside .chip-stale { color: var(--status-warning); }
 
 .map-foot {
@@ -720,7 +773,7 @@ html.map-full { overflow: hidden; }
   font-size: 0.75rem;
 }
 .coverage-key li { display: flex; align-items: center; gap: 4px; }
-.coverage-key .swatch { width: 10px; height: 10px; border-radius: 2px; box-shadow: inset 0 0 0 1px var(--border); }
+.coverage-key .swatch { width: 10px; height: 10px; border-radius: var(--radius-2); box-shadow: inset 0 0 0 1px var(--border); }
 .coverage-of, .coverage-unit { color: var(--text-muted); font-size: 0.75rem; }
 
 /* The detailed view's colors don't encode temperature, so it has no scale or swatches. */
@@ -734,7 +787,6 @@ html.map-full { overflow: hidden; }
 .cuts .hint { margin-right: 4px; color: var(--text-muted); font-size: 0.75rem; }
 .cuts .segmented { flex-wrap: wrap; min-width: 0; }
 .cuts .trees { display: flex; align-items: center; gap: 6px; margin-right: 8px; color: var(--text-secondary); font-size: 0.875rem; cursor: pointer; }
-.cuts .trees input { margin: 0; accent-color: var(--text-secondary); cursor: pointer; }
 
 /* On a narrow screen the hint gets a row of its own, above the buttons. */
 @media (max-width: 600px) {
@@ -771,7 +823,7 @@ html.map-full { overflow: hidden; }
 /* The same blend as tempColor in app.js: the stops evenly spaced, mixed in OKLab. */
 .scale .gradient {
   height: 12px;
-  border-radius: 2px;
+  border-radius: var(--radius-2);
   box-shadow: inset 0 0 0 1px var(--border);
   background: linear-gradient(to right, var(--temp-0), var(--temp-1), var(--temp-2), var(--temp-3), var(--temp-4), var(--temp-5), var(--temp-6));
   background: linear-gradient(in oklab to right, var(--temp-0), var(--temp-1), var(--temp-2), var(--temp-3), var(--temp-4), var(--temp-5), var(--temp-6));
@@ -813,7 +865,7 @@ html.map-full { overflow: hidden; }
 .garden-tools > .garden-tool-group > button:not(.toggle), .card-actions button {
   padding: 6px 12px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-8);
   background: var(--surface);
   color: var(--text-secondary);
   font: inherit;
@@ -828,7 +880,7 @@ html.map-full { overflow: hidden; }
 .garden-plot { overflow-x: auto; }
 .garden-bed { display: block; touch-action: pan-y; }
 .garden-bed:focus { outline: none; }
-.garden-bed:focus-visible { outline: 2px solid var(--text-secondary); outline-offset: 2px; border-radius: 4px; }
+.garden-bed:focus-visible { outline: 2px solid var(--text-secondary); outline-offset: 2px; border-radius: var(--radius-4); }
 .garden-bed .soil { fill: var(--garden-soil); stroke: var(--garden-line); stroke-width: 1; }
 .garden-bed .sun-0, .swatch.sun-0 { fill: var(--garden-sun-0); background: var(--garden-sun-0); }
 .garden-bed .sun-1, .swatch.sun-1 { fill: var(--garden-sun-1); background: var(--garden-sun-1); }
@@ -845,11 +897,11 @@ html.map-full { overflow: hidden; }
 .garden-bed .label { fill: var(--text-primary); font-weight: 600; pointer-events: none; }
 .garden-bed .count { fill: var(--text-secondary); font-size: 10px; pointer-events: none; }
 .garden-bed .badge { fill: var(--status-warning); font-size: 12px; pointer-events: none; }
-.garden-bed .planting rect { fill: color-mix(in oklab, var(--kind) 30%, var(--surface)); stroke: var(--kind); stroke-width: 1.5; cursor: pointer; }
-.garden-bed .planting.over-sun rect { fill: color-mix(in oklab, var(--kind) 30%, transparent); fill-opacity: 0.35; }
+.garden-bed .planting .tile { fill: color-mix(in oklab, var(--kind) 30%, var(--surface)); stroke: var(--kind); stroke-width: 1.5; cursor: pointer; }
+.garden-bed .planting.over-sun .tile { fill: color-mix(in oklab, var(--kind) 30%, transparent); fill-opacity: 0.35; }
 .garden-bed .planting .seed { fill: var(--kind); opacity: 0.3; pointer-events: none; }
-.garden-bed .planting.selected rect { stroke: var(--text-primary); stroke-width: 3; }
-.garden-bed .planting.lit rect { stroke: var(--text-primary); stroke-width: 2.5; stroke-dasharray: 5 3; }
+.garden-bed .planting.selected .tile { stroke: var(--text-primary); stroke-width: 3; }
+.garden-bed .planting.lit .tile { stroke: var(--text-primary); stroke-width: 2.5; stroke-dasharray: 5 3; }
 .garden-bed .planting.moving { opacity: 0.45; }
 .garden-bed .ghost { fill: none; stroke: var(--text-primary); stroke-width: 2; stroke-dasharray: 6 4; pointer-events: none; }
 .garden-bed .ghost.misfit { stroke: var(--status-warning); }
@@ -859,7 +911,7 @@ html.map-full { overflow: hidden; }
 .kind-fruit { --kind: var(--garden-fruit); }
 .kind-flower { --kind: var(--garden-flower); }
 .garden-key { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
-.garden-key .swatch, .garden-calendar-key .swatch { width: 10px; height: 10px; border-radius: 2px; box-shadow: inset 0 0 0 1px var(--border); }
+.garden-key .swatch, .garden-calendar-key .swatch { width: 10px; height: 10px; border-radius: var(--radius-2); box-shadow: inset 0 0 0 1px var(--border); }
 .garden-key [class^="kind-"] .swatch { background: color-mix(in oklab, var(--kind) 30%, var(--surface)); box-shadow: inset 0 0 0 1.5px var(--kind); }
 .garden-status { min-height: 1.4em; margin-top: 4px; color: var(--text-secondary); font-size: 0.8125rem; }
 
@@ -869,14 +921,14 @@ html.map-full { overflow: hidden; }
   min-width: 0;
   padding: 6px 10px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-8);
   background: var(--surface);
   color: var(--text-primary);
   font: inherit;
   font-size: 0.875rem;
 }
 .garden-filters .segmented { display: flex; flex-wrap: wrap; gap: 4px; }
-.garden-plants { max-height: 340px; margin: 8px 0 0; padding: 0; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; list-style: none; }
+.garden-plants { max-height: 340px; margin: 8px 0 0; padding: 0; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius-8); list-style: none; }
 .garden-plants li + li { border-top: 1px solid var(--border); }
 .garden-plants .empty { padding: 8px 10px; color: var(--text-muted); font-size: 0.8125rem; }
 .garden-plants button {
@@ -895,11 +947,11 @@ html.map-full { overflow: hidden; }
 }
 .garden-plants button:focus-visible { outline: 2px solid var(--text-secondary); outline-offset: -2px; }
 .garden-plants button[aria-pressed="true"] { background: var(--hover); box-shadow: inset 3px 0 0 var(--text-secondary); font-weight: 600; }
-.garden-plants .swatch { grid-row: span 2; align-self: center; width: 10px; height: 10px; border-radius: 3px; background: color-mix(in oklab, var(--kind) 30%, var(--surface)); box-shadow: inset 0 0 0 1.5px var(--kind); }
+.garden-plants .swatch { grid-row: span 2; align-self: center; width: 10px; height: 10px; border-radius: var(--radius-3); background: color-mix(in oklab, var(--kind) 30%, var(--surface)); box-shadow: inset 0 0 0 1.5px var(--kind); }
 .garden-plants .count { color: var(--text-muted); font-weight: 400; }
 .garden-plants .meta { grid-column: 2; color: var(--text-muted); font-size: 0.75rem; font-weight: 400; }
 
-.garden-card { margin-top: 12px; padding: 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 0.875rem; }
+.garden-card { margin-top: 12px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-8); font-size: 0.875rem; }
 .garden-card .hint { color: var(--text-muted); }
 .garden-card .card-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
 .garden-card h3 { margin: 0; color: var(--text-primary); font-size: 1rem; }
@@ -930,7 +982,7 @@ html.map-full { overflow: hidden; }
 .garden-calendar .plot { margin-top: 6px; }
 .garden-calendar-chart { display: block; }
 .garden-calendar-chart:focus { outline: none; }
-.garden-calendar-chart:focus-visible { outline: 2px solid var(--text-secondary); outline-offset: 2px; border-radius: 4px; }
+.garden-calendar-chart:focus-visible { outline: 2px solid var(--text-secondary); outline-offset: 2px; border-radius: var(--radius-4); }
 .garden-calendar-chart .tick { fill: var(--text-muted); font-size: 11px; }
 .garden-calendar-chart .name { fill: var(--text-secondary); font-size: 12px; }
 .garden-calendar-chart .empty { fill: var(--text-muted); font-size: 12px; }
@@ -963,13 +1015,13 @@ a.toggle { color: var(--text-secondary); text-decoration: none; }
 .manual-section {
   padding: 16px;
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-12);
   background: var(--surface);
 }
 .manual-section h2 { margin-bottom: 10px; font-size: 1.0625rem; font-weight: 600; }
 .manual h4 { margin: 14px 0 6px; color: var(--text-secondary); font-size: 0.8125rem; font-weight: 600; }
 .manual-note { color: var(--text-secondary); font-size: 0.875rem; }
-.manual-error { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.manual-error { padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-8); background: var(--surface); }
 .manual .icon { color: var(--status-warning); }
 .section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
 .section-head h2 { margin-bottom: 0; }
@@ -977,7 +1029,7 @@ a.toggle { color: var(--text-secondary); text-decoration: none; }
 .manual button {
   padding: 6px 12px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-8);
   background: var(--surface);
   color: var(--text-primary);
   font: inherit;
@@ -996,7 +1048,7 @@ a.toggle { color: var(--text-secondary); text-decoration: none; }
   min-width: 0;
   padding: 6px 8px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-8);
   background: var(--page);
   color: var(--text-primary);
   font: inherit;
@@ -1008,10 +1060,10 @@ a.toggle { color: var(--text-secondary); text-decoration: none; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; margin: 10px 0; }
 .form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
 .check { display: flex; align-items: flex-start; gap: 8px; margin-top: 8px; font-size: 0.875rem; }
-.check input { margin-top: 3px; }
+.check input { margin-top: 2px; }
 
 .task-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.task { display: flex; align-items: center; justify-content: space-between; gap: 6px 10px; padding: 8px 10px; border-radius: 8px; background: var(--page); }
+.task { display: flex; align-items: center; justify-content: space-between; gap: 6px 10px; padding: 8px 10px; border-radius: var(--radius-8); background: var(--page); }
 .task-actions { display: flex; flex: none; gap: 6px; }
 .task-main { display: grid; min-width: 0; }
 .task-title { font-weight: 500; }
@@ -1025,7 +1077,7 @@ a.toggle { color: var(--text-secondary); text-decoration: none; }
 .equipment .task { flex-wrap: wrap; }
 
 .equipment-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }
-.equipment { padding: 14px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--page); }
+.equipment { padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius-12); background: var(--page); }
 .equipment .task { background: var(--surface); }
 .equipment-head { display: grid; margin-bottom: 6px; }
 .equipment-head h3 { font-size: 1rem; font-weight: 600; }
@@ -1037,14 +1089,14 @@ a.toggle { color: var(--text-secondary); text-decoration: none; }
 .specs dd { margin: 0; }
 .thumbs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .thumb { display: grid; gap: 4px; margin: 0; }
-.thumb img { display: block; width: 96px; height: 72px; border: 1px solid var(--border); border-radius: 6px; object-fit: cover; }
+.thumb img { display: block; width: 96px; height: 72px; border: 1px solid var(--border); border-radius: var(--radius-6); object-fit: cover; }
 .documents { display: grid; gap: 4px; margin: 10px 0 0; padding: 0; list-style: none; font-size: 0.875rem; }
 .documents li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .documents a, .manual a:not(.toggle) { color: var(--series-1); }
-.equipment-form { padding: 14px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--page); }
+.equipment-form { padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius-12); background: var(--page); }
 .equipment-form h3 { font-size: 1rem; font-weight: 600; }
 .suggestions, .ask { margin-top: 10px; }
-.answer { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--page); white-space: pre-wrap; font-size: 0.9375rem; }
+.answer { margin-top: 10px; padding: 10px 12px; border-radius: var(--radius-8); background: var(--page); white-space: pre-wrap; font-size: 0.9375rem; }
 .equipment .answer { background: var(--surface); }
 
 @media (max-width: 600px) {
