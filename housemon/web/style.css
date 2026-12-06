@@ -111,7 +111,8 @@
   --garden-harvest: #d98a2b;
   --garden-frost: #2a78d6;
   /* Corners, each named by the radius it has as a round one. Where they're squircles (below), each runs --corner-run
-     times as far along its sides, so it looks as rounded, as smoothRect draws them in SVG (model.js, CORNER_RUN). */
+     times as far along its sides, so it looks as rounded, as smoothRect draws them in SVG (corners.js, CORNER_RUN);
+     where corners.js draws them, half that, the round corner it cuts each squircle out of (CORNER_OWN). */
   --corner-run: 1;
   --radius-2: calc(2px * var(--corner-run));
   --radius-3: calc(3px * var(--corner-run));
@@ -119,17 +120,20 @@
   --radius-6: calc(6px * var(--corner-run));
   --radius-8: calc(8px * var(--corner-run));
   --radius-12: calc(12px * var(--corner-run));
+  /* The arrow on a select the page draws, in --text-secondary. */
+  --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath d='M1 1 5 5 9 1' fill='none' stroke='%2352514e' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
-/* Every rounded corner a squircle where the browser draws them (Chromium, so far; others keep round ones): its curve
-   starting from straight where it leaves a side, and bending more toward its middle, where a round corner's bends all
-   at once, so a side runs on into it without a kink in its curvature (G2, where a circle's arc is only G1). */
+/* Every rounded corner a squircle: its curve starting from straight where it leaves a side, and bending more toward
+   its middle, where a round corner's bends all at once, so a side runs on into it without a kink in its curvature (G2,
+   where a circle's arc is only G1). Where the browser draws them (Chromium, so far), here; elsewhere corners.js does. */
 @supports (corner-shape: squircle) {
   :root { --corner-run: 1.6; }
   *, ::before, ::after { corner-shape: squircle; }
-  /* The browser's own focus ring stays round, so with squircles a solid one, as the page's others, which follows them. */
-  :focus-visible { outline: 2px solid var(--text-secondary); outline-offset: 2px; }
 }
+/* A solid focus ring, as the page's others, 2px out, in every browser: the browser's own stays round where CSS draws
+   squircles, and where corners.js does, would come within its clip's reach (CORNER_GAP). */
+:focus-visible { outline: 2px solid var(--text-secondary); outline-offset: 2px; }
 
 @media (prefers-color-scheme: dark) {
   :root {
@@ -138,6 +142,7 @@
     --surface: #1a1a19;
     --text-primary: #f0efec;
     --text-secondary: #c3c2b7;
+    --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath d='M1 1 5 5 9 1' fill='none' stroke='%23c3c2b7' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
     --grid: #2c2c2a;
     --axis: #383835;
     --border: rgba(255, 255, 255, 0.10);
@@ -1055,6 +1060,16 @@ a.toggle { color: var(--text-secondary); text-decoration: none; }
   font-size: 0.875rem;
 }
 .manual textarea { resize: vertical; }
+/* The select drawn by the page, not the browser, as the check boxes are, so its box is the page's in every browser,
+   corners and all, with an arrow of its own. */
+.manual select {
+  appearance: none;
+  padding-right: 28px;
+  background: var(--page) var(--select-arrow) right 10px center / 10px 6px no-repeat;
+}
+@media (forced-colors: active) {
+  .manual select { appearance: auto; padding-right: 8px; background-image: none; }
+}
 .field { display: grid; gap: 3px; }
 .field > span { color: var(--text-secondary); font-size: 0.8125rem; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; margin: 10px 0; }

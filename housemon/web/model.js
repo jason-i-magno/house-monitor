@@ -472,36 +472,6 @@ function extent(boxes) {
   };
 }
 
-// How far a squircle corner runs along each side, times the radius of the round corner it stands for, so it looks as
-// rounded: --corner-run in style.css, where CSS draws them.
-const CORNER_RUN = 1.6;
-// A squircle corner, from where it leaves a side to the middle of its turn, as a share of its run: two handles along
-// the side, the nearer twice the middle's inset, so the curve crosses the diagonal square to it, and the farther
-// where its curvature there is a superellipse's (|x|⁴ + |y|⁴ = 1, as CSS's squircle), and the middle, its inset on
-// each side. All three on the side's line makes the curve leave it straight (no curvature), and the turn's two halves
-// mirror each other, so their curvature matches where they meet: it's G2 all round.
-const CORNER_CURVE = [0.5891, 0.3182, 0.1591];
-
-// A rounded rectangle's outline as SVG path data, its corners squircles, as CSS draws them with corner-shape, for the
-// SVG drawings' cards and tiles (rx would draw round ones, G1). The radius is a round corner's, as border-radius is.
-/** @param {number} x @param {number} y @param {number} width @param {number} height @param {number} radius */
-function smoothRect(x, y, width, height, radius) {
-  const run = Math.max(0, Math.min(radius * CORNER_RUN, width / 2, height / 2));
-  const [far, near, middle] = CORNER_CURVE.map((share) => share * run);
-  /** @param {number} v */
-  const n = (v) => Math.round(v * 100) / 100;
-  // The corner at (cx, cy), from the side back along (ax, ay) to the one on along (bx, by).
-  /** @param {number} cx @param {number} cy @param {number} ax @param {number} ay @param {number} bx @param {number} by */
-  const corner = (cx, cy, ax, ay, bx, by) => {
-    /** @param {number} a @param {number} b */
-    const at = (a, b) => `${n(cx + a * ax + b * bx)},${n(cy + a * ay + b * by)}`;
-    return `C${at(far, 0)} ${at(near, 0)} ${at(middle, middle)}C${at(0, near)} ${at(0, far)} ${at(0, run)}`;
-  };
-  const [right, bottom] = [x + width, y + height];
-  return `M${n(x + run)},${n(y)}H${n(right - run)}${corner(right, y, -1, 0, 0, 1)}V${n(bottom - run)}${corner(right, bottom, 0, -1, -1, 0)}` +
-    `H${n(x + run)}${corner(x, bottom, 1, 0, 0, -1)}V${n(y + run)}${corner(x, y, 0, 1, 1, 0)}Z`;
-}
-
 // A plan's ceiling, as its height above the main floor at x, y: its full
 // height, sloping down to its drop's wall.
 /** @param {Box} r @returns {(x: number, y: number) => number} */

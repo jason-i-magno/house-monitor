@@ -406,6 +406,8 @@ var assetTypes = map[string]string{
 	"index.html": "text/html; charset=utf-8",
 	"app.js":     "text/javascript; charset=utf-8",
 	"model.js":   "text/javascript; charset=utf-8",
+	// Every page's squircle corners: the SVG drawings', and where the browser can't draw them in CSS, the page's.
+	"corners.js": "text/javascript; charset=utf-8",
 	"style.css":  "text/css; charset=utf-8",
 	// The garden planner's page; with no API for its plans here, it keeps them in the viewer's browser.
 	"garden.html": "text/html; charset=utf-8",

@@ -188,7 +188,7 @@ Readings are stored in the sensors' own units (°C and percent relative humidity
 The page's JavaScript is typed in JSDoc comments, so it runs as it's written, with no build, and TypeScript checks it, with Node:
 
 ```sh
-npx -p typescript@7.0.2 tsc -p .   # type-check app.js, model.js, garden.js and manual.js, as tsconfig.json sets
+npx -p typescript@7.0.2 tsc -p .   # type-check app.js, model.js, corners.js, garden.js and manual.js, as tsconfig.json sets
 ```
 
 Two tools in `tools/` help check changes to the house map and the garden planner, with Node 22 or newer:
