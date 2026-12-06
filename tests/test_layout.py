@@ -74,6 +74,18 @@ class PlacingTest(unittest.TestCase):
         self.assertAlmostEqual(whole.offset + whole.width, 10 - WALL)
         self.assertEqual((part.offset, part.width), (WALL, 4))
 
+    def test_an_electric_meter_faces_away_from_the_house_unless_it_says(self):
+        meter = lambda name, x, y, width, depth, **faces: Fixture(name, "electric meter", None, x, y, width, depth, 1.2, lift=4, **faces)
+        details = Details(lot=LOT, grade=-1, fixtures=(
+            meter("Left", -0.75, 3, 0.75, 0.9),
+            meter("Back", 4, -0.75, 0.9, 0.75),
+            meter("Right", 20, 2, 0.75, 0.9),  # on Room 1's right wall
+            meter("Front", 15, 6, 0.9, 0.75),  # on Room 1's front, under Room 0's side
+            meter("Said", -0.75, 6, 0.75, 0.9, faces="back"),
+            meter("Out in the yard", -20, -20, 0.75, 0.9),
+        ))
+        self.assertEqual([f.faces for f in self.h.resolve(details).fixtures], ["left", "back", "right", "front", "back", "front"])
+
     def test_against_is_checked(self):
         with self.assertRaises(ValueError):
             Fixture("Cabinet", "appliance", "Room 0", 0, 0, 2, 1, 3, against="right")  # a tuple of sides

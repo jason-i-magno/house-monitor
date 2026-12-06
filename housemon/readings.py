@@ -1,4 +1,5 @@
-"""The records every sensor source produces, a litter box's state, and what a robot vacuum is doing."""
+"""The records every sensor source produces, a litter box's, air purifier's and electric meter's state, and what a robot
+vacuum is doing."""
 
 from dataclasses import asdict, dataclass
 
@@ -161,6 +162,24 @@ class Purifier:
             **asdict(self), "text": text, "quality": AIR_QUALITY.get(self.air_quality or 0), "filter_low": filter_low,
             "attention": not self.online or filter_low or self.air_quality == 4,
         }
+
+
+@dataclass(frozen=True)
+class ElectricMeter:
+    """An electric meter's latest reading: an Xcel smart meter's, as it says over the home's network, or the
+    simulator's. Kept as its latest, and stored too, for the day's use to be reckoned from (Store.add_electric)."""
+
+    name: str  # the electric meter in the house file's details it is
+    ts: float  # Unix time, seconds, when the meter read it
+    watts: float  # the power the house draws now; below 0 while it sends power back, as from solar panels
+    delivered: float  # kWh the grid has delivered, all told, as its display reads
+    received: float | None = None  # kWh sent back to the grid, all told, if it counts that
+    today: float | None = None  # kWh delivered since `since`
+    since: float | None = None  # when today's count starts, Unix time: midnight, or the first reading after it
+    simulated: bool = False  # made up by the simulator, not read from a meter
+
+    def to_json(self) -> dict:
+        return asdict(self)
 
 
 @dataclass(frozen=True)

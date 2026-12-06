@@ -14,7 +14,7 @@ from housemon.garden import Garden, Plans
 from housemon.hub import Hub
 from housemon.layout import house_layout
 from housemon import vesync
-from housemon.readings import Area, LitterBox, Plan, Purifier, Reading, Sensor, Vacuum
+from housemon.readings import Area, ElectricMeter, LitterBox, Plan, Purifier, Reading, Sensor, Vacuum
 from housemon.server import HouseServer, house_json
 from housemon.example_house import HOUSE
 from housemon.store import Store
@@ -65,6 +65,7 @@ class ServerTest(unittest.TestCase):
             fixtures=(
                 Fixture("Litter box", "litter box", "Office", 1, 1, 2, 2.25, 2.5, whisker="Litter-Robot"),
                 Fixture("Purifier", "air purifier", "Office", 4, 1, 0.9, 0.9, 1.71, vesync="Air purifier"),
+                Fixture("Meter", "electric meter", None, -0.75, 5, 0.75, 0.9, 1.2, lift=4, xcel=True),
             ),
         )
         self.server = HouseServer(("127.0.0.1", 0), self.hub, self.store, self.sensors, self.areas, self.details)
@@ -160,6 +161,16 @@ class ServerTest(unittest.TestCase):
         self.hub.publish(Purifier("Gone", time.time(), True, False, "auto", 0, 4))  # from before the house file changed
         self.assertEqual(json.loads(self.get("/api/sensors")[2])["purifiers"], {"Purifier": state.to_json()})
         self.assertEqual(self.store.latest(), {})  # only readings are stored
+
+    def test_sensors_include_the_electric_meters_latest_reading_which_is_stored(self):
+        self.assertEqual(json.loads(self.get("/api/sensors")[2])["electric_meters"], {"Meter": None})
+        now = time.time()
+        reading = ElectricMeter("Meter", now, 1234.5, 23456.789, None, 8.4, now - 3600)
+        self.hub.publish(reading)
+        self.hub.publish(ElectricMeter("Gone", now, 100, 5.0))  # from before the house file changed
+        self.assertEqual(json.loads(self.get("/api/sensors")[2])["electric_meters"], {"Meter": reading.to_json()})
+        self.assertEqual(self.store.first_electric("Meter", now - 60), (now, 23456.789))  # for the day's use
+        self.assertEqual(self.store.latest(), {})  # not a room's reading
 
     def test_details_place_things_against_walls(self):
         office = next(s for s in self.sensors if s.name == "Office")
@@ -369,6 +380,17 @@ class ServerTest(unittest.TestCase):
         self.hub.publish(state)
         lines = [response.readline() for _ in range(3)]
         self.assertEqual(lines[1:], [b"event: purifier\n", b"data: " + json.dumps(state.to_json()).encode() + b"\n"])
+        conn.close()
+
+    def test_stream_pushes_the_electric_meters_reading(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        conn.request("GET", "/api/stream")
+        response = conn.getresponse()
+        self.assertEqual(response.readline(), b"retry: 3000\n")
+        reading = ElectricMeter("Meter", time.time(), -350, 100.0, 4.5, simulated=True)
+        self.hub.publish(reading)
+        lines = [response.readline() for _ in range(3)]
+        self.assertEqual(lines[1:], [b"event: electric-meter\n", b"data: " + json.dumps(reading.to_json()).encode() + b"\n"])
         conn.close()
 
     def test_vacuums_come_with_the_house_and_down_the_stream(self):

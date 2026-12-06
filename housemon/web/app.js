@@ -85,6 +85,10 @@ const LABEL_SPOTS = [[0.5, 0.5], [0.5, 0.25], [0.5, 0.75], [0.25, 0.5], [0.75, 0
  * @typedef {{name: string, where: string | null, latest: PurifierState | null, card: HTMLElement, busy?: boolean,
  *   said?: {text: string, error: boolean} | null, saidTimer?: number}} PurifierCard
  */
+/**
+ * An electric meter: its latest reading and its card.
+ * @typedef {{name: string, latest: ElectricMeterState | null, card: HTMLElement}} ElectricMeterCard
+ */
 /** @typedef {Vacuum & {card: HTMLElement}} VacuumCard */
 /** @typedef {[number, number, number | null]} HistoryPoint a bucket's time, temperature in °C and humidity */
 /**
@@ -178,7 +182,7 @@ const LABEL_SPOTS = [[0.5, 0.5], [0.5, 0.25], [0.5, 0.75], [0.25, 0.5], [0.75, 0
 /**
  * @typedef {{
  *   sensors: Room[], hideSimulated: boolean, litterBoxes: LitterBox[], litterCommands: boolean,
- *   purifiers: PurifierCard[], purifierCommands: boolean, vacuums: VacuumCard[],
+ *   purifiers: PurifierCard[], purifierCommands: boolean, electricMeters: ElectricMeterCard[], vacuums: VacuumCard[],
  *   areas: Area[],
  *   details: Details | null, wall: number | null, hours: number, history: HistoryData | null, charts: Chart[],
  *   historyRequest: number, map: HouseMap, mapView: MapView, mapAngle: number, mapFull: boolean, mapTilt: number,
@@ -202,6 +206,8 @@ const state = {
   // [{name, where, latest, card}]: the air purifiers that name a Levoit purifier, as the litter boxes are
   purifiers: [],
   purifierCommands: false, // whether the server sends them commands (signed in to VeSync)
+  // [{name, latest, card}]: the electric meter that's the Xcel meter, and its latest reading, or null before the first
+  electricMeters: [],
   vacuums: [], // [{id, name, state, battery, ts, error, card}]: what each robot vacuum is doing, if the server has any
   areas: [], // [{name, floor, plan, part_of}]: parts of the house with no sensor
   details: null, // the doors, windows, roof, yard and more for the detailed view (housemon/details.py), if any
@@ -363,6 +369,10 @@ function renderRooms() {
   if (state.purifiers.length) {
     const grid = el("div", { class: "room-grid" }, ...state.purifiers.map(purifierCard));
     root.append(el("section", { class: "floor" }, el("h2", {}, state.purifiers.length > 1 ? "Air purifiers" : "Air purifier"), grid));
+  }
+  if (state.electricMeters.length) {
+    const grid = el("div", { class: "room-grid" }, ...state.electricMeters.map(electricMeterCard));
+    root.append(el("section", { class: "floor" }, el("h2", {}, state.electricMeters.length > 1 ? "Electric meters" : "Electric meter"), grid));
   }
   if (state.vacuums.length) {
     const grid = el("div", { class: "room-grid" }, ...state.vacuums.map(vacuumCard));
@@ -550,6 +560,7 @@ function updateRooms() {
   }
   updateLitterBoxes(now);
   updatePurifiers(now);
+  updateElectricMeters(now);
   updateVacuums(now);
   // A level whose rooms are all hidden goes too, and the toggle shows only while there's something to hide.
   for (const section of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#rooms .floor"))) {
@@ -557,7 +568,7 @@ function updateRooms() {
       .every((card) => card.hidden);
   }
   /** @type {HTMLElement} */ (document.getElementById("simulated")).hidden =
-    ![...state.sensors, ...state.litterBoxes, ...state.purifiers].some((s) => s.latest?.simulated);
+    ![...state.sensors, ...state.litterBoxes, ...state.purifiers, ...state.electricMeters].some((s) => s.latest?.simulated);
 }
 
 // --- Litter boxes --------------------------------------------------------
@@ -878,6 +889,111 @@ function onPurifier(latest) {
   const purifier = state.purifiers.find((p) => p.name === latest.name);
   if (!purifier) return;
   purifier.latest = latest;
+  updateRooms();
+  drawMapSoon(); // its readout
+}
+
+// --- Electric meters -------------------------------------------------------
+
+// Whether an electric meter is hidden: its latest reading made up by the simulator, while those are hidden.
+/** @param {ElectricMeterCard} meter */
+function hiddenElectricMeter(meter) {
+  return state.hideSimulated && Boolean(meter.latest?.simulated);
+}
+
+// Power in its units: watts under a kilowatt, else kilowatts, to a hundredth, as ["1.24", "kW"].
+/** @param {number} watts @returns {[string, string]} */
+function powerText(watts) {
+  const sign = watts < 0 ? "−" : "";
+  const w = Math.abs(watts);
+  return w < 1000 ? [`${sign}${Math.round(w)}`, "W"] : [`${sign}${(w / 1000).toFixed(2)}`, "kW"];
+}
+
+// What an electric meter's used today, in words: its kWh, and from when, unless that's midnight, or near it.
+/** @param {ElectricMeterState} m @param {number} now */
+function todayText(m, now) {
+  if (m.today == null) return "";
+  const midnight = new Date(now * 1000).setHours(0, 0, 0, 0) / 1000;
+  const late = m.since != null && m.since - midnight > 10 * 60;
+  return `${m.today.toFixed(1)} kWh today${late ? ` since ${whenText(/** @type {number} */ (m.since), now)[0]}` : ""}`;
+}
+
+// What an electric meter reads, all told, as its display shows it, and what it's sent back, if it counts that.
+/** @param {ElectricMeterState} m */
+function readsText(m) {
+  const kwh = (/** @type {number} */ v) => `${Math.floor(v).toLocaleString()} kWh`;
+  return `Reads ${kwh(m.delivered)}${m.received ? ` · ${kwh(m.received)} sent back` : ""}`;
+}
+
+// An electric meter's card: the power the house draws now, what it's used today, what the meter reads, all told, and
+// how old that is.
+/** @param {ElectricMeterCard} meter */
+function electricMeterCard(meter) {
+  meter.card = el(
+    "article",
+    { class: "room electric-meter" },
+    el("h3", {}, meter.name),
+    el("p", { class: "temp" }, el("span", { class: "value" }, "–"), el("span", { class: "unit" }, "W")),
+    el("p", { class: "humidity today" }),
+    el("p", { class: "meta reads" }),
+    el("p", { class: "meta updated-at" }),
+    el("p", { class: "meta device" }),
+    el("p", { class: "stale", hidden: "" }, el("span", { class: "icon", "aria-hidden": "true" }, "⚠"), el("span")),
+  );
+  return meter.card;
+}
+
+/** @param {number} now */
+function updateElectricMeters(now) {
+  for (const meter of state.electricMeters) {
+    const card = meter.card;
+    const m = meter.latest;
+    card.hidden = hiddenElectricMeter(meter);
+    const [value, unit, today, reads, updatedAt, device, stale] = /** @type {HTMLElement[]} */ (
+      [".value", ".unit", ".today", ".reads", ".updated-at", ".device", ".stale"].map((s) => card.querySelector(s))
+    );
+    if (!m) {
+      today.textContent = "No reading yet";
+      continue;
+    }
+    [value.textContent, unit.textContent] = powerText(m.watts);
+    today.textContent = (m.watts < 0 ? "Sending back now · " : "") + todayText(m, now);
+    reads.textContent = readsText(m);
+    const age = now - m.ts;
+    updatedAt.textContent = `Updated ${ago(age)}`;
+    device.hidden = !m.simulated;
+    device.textContent = m.simulated ? "Simulated" : "";
+    const isStale = age > STALE_AFTER;
+    card.classList.toggle("is-stale", isStale);
+    stale.hidden = !isStale;
+    /** @type {Element} */ (stale.lastElementChild).textContent = `No reading for ${duration(age)}`;
+  }
+}
+
+// An electric meter's readout, below its name and kind in the detailed view's: the power now, today's use, what it
+// reads, and how old they are.
+/** @param {ElectricMeterCard} meter */
+function electricMeterReadout(meter) {
+  const m = hiddenElectricMeter(meter) ? null : meter.latest;
+  if (!m) return [el("div", { class: "time" }, "No reading yet")];
+  const now = Date.now() / 1000;
+  const rows = [
+    el("div", { class: "row" }, el("strong", {}, powerText(m.watts).join(" ")), el("span", { class: "name" }, m.watts < 0 ? "Sending back" : "Now")),
+    ...(m.today != null ? [el("div", { class: "row" }, el("span", { class: "name" }, todayText(m, now)))] : []),
+    el("div", { class: "row" }, el("span", { class: "name" }, readsText(m))),
+    el("div", { class: "time" }, `Updated ${ago(now - m.ts)}`),
+  ];
+  if (now - m.ts > STALE_AFTER) {
+    rows.push(el("div", { class: "stale" }, el("span", { class: "icon", "aria-hidden": "true" }, "⚠"), `No reading for ${duration(now - m.ts)}`));
+  }
+  return rows;
+}
+
+/** @param {ElectricMeterState} latest */
+function onElectricMeter(latest) {
+  const meter = state.electricMeters.find((m) => m.name === latest.name);
+  if (!meter) return;
+  meter.latest = latest;
   updateRooms();
   drawMapSoon(); // its readout
 }
@@ -2458,10 +2574,12 @@ function renderMapTooltip() {
   const item = sensor ? null : /** @type {DrawnModelLayout} */ (layout).item(state.mapFocus);
   const box = item && state.litterBoxes.find((b) => b.name === item.name && item.kind === MODEL_KINDS["litter box"]);
   const purifier = item && state.purifiers.find((p) => p.name === item.name && item.kind === MODEL_KINDS["air purifier"]);
+  const meter = item && state.electricMeters.find((m) => m.name === item.name && item.kind === MODEL_KINDS["electric meter"]);
   tooltip.replaceChildren(...(sensor
     ? roomReadout(sensor)
     : [
       ...modelReadout(/** @type {Item} */ (item)), ...(box ? litterBoxReadout(box) : []), ...(purifier ? purifierReadout(purifier) : []),
+      ...(meter ? electricMeterReadout(meter) : []),
       ...(bed ? [el("div", { class: "hint" }, MAP_OPEN_HINT[input])] : []),
     ]));
   tooltip.hidden = false;
@@ -2517,7 +2635,7 @@ async function loadSensors() {
   /** @type {House} */
   const house = await response.json();
   // Each sensor becomes a room, its latest reading set just below and its card made in renderRooms, as each vacuum's,
-  // litter box's and air purifier's card is.
+  // litter box's, air purifier's and electric meter's card is.
   ({
     sensors: state.sensors, areas: state.areas = [], details: state.details = null, wall: state.wall = null,
     vacuums: state.vacuums = [],
@@ -2533,6 +2651,9 @@ async function loadSensors() {
     return /** @type {PurifierCard} */ ({
       name, where: state.details?.fixtures.find((f) => f.name === name)?.room ?? null, latest,
     });
+  });
+  state.electricMeters = Object.entries(house.electric_meters ?? {}).map(([name, latest]) => {
+    return /** @type {ElectricMeterCard} */ ({ name, latest });
   });
   for (const sensor of state.sensors) {
     sensor.latest = sensor.reading;
@@ -2611,6 +2732,7 @@ function connect() {
   stream.onmessage = (event) => onReading(JSON.parse(event.data));
   stream.addEventListener("litter-box", (event) => onLitterBox(JSON.parse(event.data)));
   stream.addEventListener("purifier", (event) => onPurifier(JSON.parse(event.data)));
+  stream.addEventListener("electric-meter", (event) => onElectricMeter(JSON.parse(event.data)));
   stream.addEventListener("vacuum", (event) => onVacuum(JSON.parse(event.data)));
 }
 

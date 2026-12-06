@@ -202,11 +202,23 @@ class HouseLayout:
                 y = p.y + p.depth - self.inward(p, side) - depth
         return x, y
 
+    def away(self, x, y, width, depth):
+        """The side a thing outside, on the plan, faces away from the house's wall it's against: the side across from
+        the one with a room or area just past it, a wall's width out, or the front if neither or both of a pair do."""
+        out = 2 * WALL
+        middle = (x + width / 2, y + depth / 2)
+        probes = {"left": (x - out, middle[1]), "right": (x + width + out, middle[1]), "back": (middle[0], y - out), "front": (middle[0], y + depth + out)}
+        inside = lambda px, py: any(p.x <= px <= p.x + p.width and p.y <= py <= p.y + p.depth for q in self.places for p in pieces(q.plan))
+        house = [side for side, point in probes.items() if inside(*point)]
+        return {"left": "right", "right": "left", "back": "front", "front": "back"}[house[0]] if len(house) == 1 else "front"
+
     def resolve(self, details: Details) -> Details:
-        """The details with everything placed against a wall moved flush with it, and every opening running from or to
-        a wall given its offset or width."""
+        """The details with everything placed against a wall moved flush with it, every opening running from or to a
+        wall given its offset or width, and an electric meter facing away from the wall it's on, unless it says."""
         fixtures = []
         for f in details.fixtures:
+            if f.kind == "electric meter" and f.faces is None:
+                f = replace(f, faces=self.away(f.x, f.y, f.width, f.depth))
             place = self.place(f.room) if f.room else None
             if f.against and place:
                 first = pieces(place.plan)[0]

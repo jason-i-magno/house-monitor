@@ -8,7 +8,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import ecobee, govee, manual, mova, uplink, vesync, whisker
+from . import ecobee, govee, manual, mova, uplink, vesync, whisker, xcel
 from . import garden as gardens
 from . import house as houses
 from .hub import Hub
@@ -70,6 +70,19 @@ def main(argv: list[str] | None = None) -> None:
         "--vesync-sign-in",
         action="store_true",
         help="sign in to VeSync, for a Levoit air purifier, save the sign-in to --vesync, list its devices, and exit",
+    )
+    parser.add_argument(
+        "--xcel",
+        type=Path,
+        default=Path("data") / "xcel.json",
+        help="the saved sign-in to an Xcel smart meter, through Launchpad: with it, the electric meter the house file says"
+        " is the Xcel meter reads from it, over the home's network (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--xcel-sign-in",
+        action="store_true",
+        help="make this server a certificate for an Xcel smart meter, say what to add in Launchpad, find the meter on the"
+        " network, save it all to --xcel, and exit",
     )
     parser.add_argument(
         "--mova",
@@ -157,6 +170,12 @@ def main(argv: list[str] | None = None) -> None:
         except (vesync.VesyncError, OSError) as e:
             raise SystemExit(f"Couldn't sign in to VeSync: {e}") from None
         return
+    if args.xcel_sign_in:
+        try:
+            xcel.sign_in_interactively(args.xcel)
+        except (xcel.XcelError, OSError) as e:
+            raise SystemExit(f"Couldn't set up the Xcel meter: {e}") from None
+        return
     if args.mova_sign_in:
         try:
             mova.sign_in_interactively(args.mova)
@@ -228,6 +247,13 @@ def main(argv: list[str] | None = None) -> None:
     with_vesync = args.vesync.exists()
     source.skip_purifiers = set(air_purifiers().values()) if with_vesync else set()
 
+    # Signed in to the Xcel meter, the electric meter that's it reads from it, and the simulator leaves it be.
+    def electric_meters() -> list[str]:
+        return source.details.electric_meters() if source.details else []
+
+    with_xcel = args.xcel.exists()
+    source.skip_meters = set(electric_meters()) if with_xcel else set()
+
     db = args.db or Path("data") / f"{args.source}.sqlite3"
     db.parent.mkdir(parents=True, exist_ok=True)
     store = Store(db, min_interval=args.store_every)
@@ -247,6 +273,7 @@ def main(argv: list[str] | None = None) -> None:
             source.details = getattr(changed, "DETAILS", None)
             source.skip_boxes = set(litter_robots().values()) if with_whisker else set()
             source.skip_purifiers = set(air_purifiers().values()) if with_vesync else set()
+            source.skip_meters = set(electric_meters()) if with_xcel else set()
             server.sensors, server.areas, server.details = source.sensors, source.areas, source.details
             server.garden = gardens.garden(changed)
 
@@ -287,6 +314,9 @@ def main(argv: list[str] | None = None) -> None:
         collectors.append(threading.Thread(target=robots.run, args=(hub.publish, stop), name="whisker", daemon=True))
     if purifiers is not None:
         collectors.append(threading.Thread(target=purifiers.run, args=(hub.publish, stop), name="vesync", daemon=True))
+    if with_xcel:
+        meter = xcel.XcelSource(xcel.Meter(args.xcel), electric_meters, first=store.first_electric)
+        collectors.append(threading.Thread(target=meter.run, args=(hub.publish, stop), name="xcel", daemon=True))
     # Signed in to MOVAhome, each vacuum shows by the name the house file gives it, if it gives one.
     def vacuum_names() -> dict[str, str]:
         return houses.vacuum_names(house_file.module)
@@ -318,6 +348,8 @@ def main(argv: list[str] | None = None) -> None:
         sources += f", Litter-Robots ({', '.join(sorted(litter_robots(), key=str.casefold)) or 'no litter box names one yet'})"
     if with_vesync:
         sources += f", Levoit purifiers ({', '.join(sorted(air_purifiers(), key=str.casefold)) or 'no air purifier names one yet'})"
+    if with_xcel:
+        sources += f", the Xcel meter ({', '.join(electric_meters()) or 'no electric meter is it yet'})"
     if bluetooth and govee_rooms():
         sources += f", Govee sensors ({', '.join(sorted(govee_rooms(), key=str.casefold))})"
     if vacuums:
