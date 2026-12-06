@@ -118,7 +118,7 @@ func TestServesThePageUnderEachHouse(t *testing.T) {
 		t.Errorf("the page's links aren't relative:\n%s", body)
 	}
 	files := map[string]string{
-		"app.js": "text/javascript", "model.js": "text/javascript", "style.css": "text/css",
+		"app.js": "text/javascript", "model.js": "text/javascript", "corners.js": "text/javascript", "style.css": "text/css",
 		"garden.html": "text/html", "garden.js": "text/javascript", "plants.json": "application/json",
 		"logo.svg": "image/svg+xml", "apple-touch-icon.png": "image/png",
 	}

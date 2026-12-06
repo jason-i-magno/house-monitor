@@ -664,7 +664,7 @@ function drawBed() {
       const g = svg("g", { class: classes.filter((c) => c).join(" ") });
       const title = svg("title");
       title.textContent = `${plant.name}${plant.perSquare > 1 ? `, ${plant.perSquare} in this square` : ""}`;
-      g.append(title, svg("rect", { x: x + 2, y: y + 2, width: s - 4, height: s - 4, rx: 6 }));
+      g.append(title, svg("path", { d: smoothRect(x + 2, y + 2, s - 4, s - 4, 6), class: "tile" }));
       if (plant.perSquare > 1 && !sun) {
         const n = Math.ceil(Math.sqrt(plant.perSquare));
         for (let i = 0; i < plant.perSquare; i++) {
@@ -699,7 +699,7 @@ function drawBed() {
   if (ghost && there) {
     const fits = ghost.x >= 0 && ghost.y >= 0 && ghost.x + ghost.size <= there.w && ghost.y + ghost.size <= there.d;
     const r = squaresRect(L, there.name, ghost.x, ghost.y, ghost.size);
-    root.append(svg("rect", { x: r.x + 1, y: r.y + 1, width: r.width - 2, height: r.height - 2, rx: 6, class: `ghost${fits ? "" : " misfit"}` }));
+    root.append(svg("path", { d: smoothRect(r.x + 1, r.y + 1, r.width - 2, r.height - 2, 6), class: `ghost${fits ? "" : " misfit"}` }));
   }
   if (document.activeElement === root) {
     const r = squaresRect(L, bed.name, ...planner.cursor);
@@ -1796,7 +1796,7 @@ function drawCalendar() {
     const bar = ([a, b], cls, top, tall) => {
       const [x0, x1] = [xOf(a), xOf(b)];
       const pieces = x1 >= x0 ? [[x0, x1]] : [[x0, CALENDAR_NAME + plot], [CALENDAR_NAME, x1]]; // past the year's end, on from its start
-      for (const [p, q] of pieces) g.append(svg("rect", { x: p, y: y + top, width: Math.max(3, q - p), height: tall, rx: 2, class: cls }));
+      for (const [p, q] of pieces) g.append(svg("path", { d: smoothRect(p, y + top, Math.max(3, q - p), tall, 2), class: cls }));
     };
     if (windows.start) bar(windows.start, "bar-start", 9, 8);
     for (const h of windows.harvest) bar(h, "bar-harvest", 5, 16);
