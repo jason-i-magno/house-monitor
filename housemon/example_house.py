@@ -195,6 +195,7 @@ DETAILS = Details(
         Fixture("Air conditioner", "appliance", None, -4, 15, 2.75, 2.75, 2.8, lift=0.2, finish="steel"),
         Fixture("Gas meter", "gas meter", None, -0.8, 11, 0.8, 1, 1.3, lift=1.8, finish="steel"),  # on the left wall
         Fixture("Electric meter", "electric meter", None, -0.75, 9.2, 0.75, 0.9, 1.2, lift=3.9, finish="steel", xcel=True),  # beside it
+        Fixture("Garage floodlight", "floodlight", None, 36.85, 28, 1.3, 0.6, 0.8, lift=6.6),  # by the garage door
         # Supply registers in the floors, and the bathroom's ceiling fan
         Fixture("Upstairs bedroom register", "vent", "Upstairs bedroom", 7, 0.6, 1, 0.33, 0.05, finish="grille"),
         Fixture("Front bedroom register", "vent", "Front bedroom", 7, 13.1, 1, 0.33, 0.05, finish="grille"),

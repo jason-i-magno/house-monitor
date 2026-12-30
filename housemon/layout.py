@@ -214,10 +214,10 @@ class HouseLayout:
 
     def resolve(self, details: Details) -> Details:
         """The details with everything placed against a wall moved flush with it, every opening running from or to a
-        wall given its offset or width, and an electric meter facing away from the wall it's on, unless it says."""
+        wall given its offset or width, and an electric meter or floodlight facing away from the wall it's on, unless it says."""
         fixtures = []
         for f in details.fixtures:
-            if f.kind == "electric meter" and f.faces is None:
+            if f.kind in ("electric meter", "floodlight") and f.faces is None:
                 f = replace(f, faces=self.away(f.x, f.y, f.width, f.depth))
             place = self.place(f.room) if f.room else None
             if f.against and place:
