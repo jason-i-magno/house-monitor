@@ -18,7 +18,7 @@ SIDES = ("left", "right", "back", "front")
 OPENINGS = ("door", "window", "sliding door", "garage door", "opening", "vent")
 FIXTURES = (
     "appliance", "vent", "plumbing", "fireplace", "half wall", "railing", "backflow", "valve box", "controller", "gas meter",
-    "attic vent", "litter box", "air purifier", "electric meter",
+    "attic vent", "litter box", "air purifier", "electric meter", "floodlight",
 )
 ROOF_VENTS = ("pipe", "chimney")
 # A roof vent's width and how far it stands over the roof, unless it says (MODEL_ROOF_VENT in model.js)
@@ -149,6 +149,10 @@ class Fixture:
     away from the house's wall. xcel says it's the Xcel smart meter Launchpad connects to the home's network: signed
     in to it, its readings come from it (xcel.py), and until then from the simulator.
 
+    A floodlight is outside too, on the house's wall, `lift` over the ground: a round plate on the wall, two heads out
+    from it, aimed down and apart, and a motion sensor under it, on the side it faces, faces, else away from the wall.
+    It's shown only with the whole house, as an attic vent is, as it's over where a cut-away wall stops.
+
     A litter box is a Litter-Robot, say: its base, and its globe over it, its entry on the side it faces: faces,
     else away from the wall it stands against, or nearest it, or in a corner at the end of its longer side. One in
     a cabinet made to look like furniture is drawn as the cabinet instead, in its finish: two doors on the side
@@ -175,7 +179,7 @@ class Fixture:
     known: bool = False
     against: tuple[str, ...] = ()
     whisker: str | None = None
-    faces: str | None = None  # the side a litter box faces, its entry or its cabinet's doors, or an electric meter its glass
+    faces: str | None = None  # the side a litter box faces, its entry or its cabinet's doors, an electric meter its glass, or a floodlight
     cabinet: str | None = None  # in a cabinet: the end of its front, "left" or "right", its shelves the cat goes in by are
     vesync: str | None = None  # the Levoit purifier an air purifier is, by its name in the VeSync app
     xcel: bool = False  # an electric meter is the Xcel smart meter Launchpad connects
@@ -185,8 +189,8 @@ class Fixture:
         for field, value in (("names a Litter-Robot", self.whisker), ("is in a cabinet", self.cabinet)):
             if value is not None and self.kind != "litter box":
                 raise ValueError(f"{self.name} {field}, so it's a litter box, not a {self.kind}")
-        if self.faces is not None and self.kind not in ("litter box", "electric meter"):
-            raise ValueError(f"{self.name} faces a side, so it's a litter box or an electric meter, not a {self.kind}")
+        if self.faces is not None and self.kind not in ("litter box", "electric meter", "floodlight"):
+            raise ValueError(f"{self.name} faces a side, so it's a litter box, an electric meter or a floodlight, not a {self.kind}")
         if self.vesync is not None and self.kind != "air purifier":
             raise ValueError(f"{self.name} names a Levoit purifier, so it's an air purifier, not a {self.kind}")
         if self.xcel and self.kind != "electric meter":
@@ -200,7 +204,7 @@ class Fixture:
             raise ValueError(f"{self.name} is a {self.kind}, so it's in a room")
         if self.kind == "valve box" and self.room is not None:
             raise ValueError(f"{self.name} is a valve box, sunk in the ground outside, so its room is None")
-        if self.kind in ("gas meter", "electric meter", "attic vent") and self.room is not None:
+        if self.kind in ("gas meter", "electric meter", "attic vent", "floodlight") and self.room is not None:
             raise ValueError(f"{self.name} is a {self.kind}, on the house's wall outside, so its room is None")
         _check_against(self.name, self.against, self.room)
 

@@ -86,6 +86,13 @@ class PlacingTest(unittest.TestCase):
         ))
         self.assertEqual([f.faces for f in self.h.resolve(details).fixtures], ["left", "back", "right", "front", "back", "front"])
 
+    def test_a_floodlight_faces_away_from_the_house_unless_it_says(self):
+        light = lambda name, x, y, width, depth, **faces: Fixture(name, "floodlight", None, x, y, width, depth, 0.8, lift=7, **faces)
+        details = Details(lot=LOT, grade=-1, fixtures=(
+            light("Left", -0.6, 3, 0.6, 1.3), light("Back", 4, -0.6, 1.3, 0.6), light("Said", -0.6, 6, 0.6, 1.3, faces="front"),
+        ))
+        self.assertEqual([f.faces for f in self.h.resolve(details).fixtures], ["left", "back", "front"])
+
     def test_against_is_checked(self):
         with self.assertRaises(ValueError):
             Fixture("Cabinet", "appliance", "Room 0", 0, 0, 2, 1, 3, against="right")  # a tuple of sides

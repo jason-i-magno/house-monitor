@@ -88,7 +88,8 @@
  * @typedef {{
  *   name: string,
  *   kind: "appliance" | "vent" | "plumbing" | "fireplace" | "half wall" | "railing" | "backflow" | "valve box"
- *     | "controller" | "gas meter" | "attic vent" | "litter box" | "air purifier" | "electric meter",
+ *     | "controller" | "gas meter" | "attic vent" | "litter box" | "air purifier" | "electric meter"
+ *     | "floodlight",
  *   room: string | null, x: number, y: number, width: number, depth: number, height: number, lift: number,
  *   finish: Finish, known: boolean, against: Side[], whisker: string | null, faces: Side | null,
  *   cabinet: "left" | "right" | null, vesync: string | null, xcel: boolean,
@@ -412,9 +413,9 @@ const MODEL_KINDS = {
   vent: "Vent", appliance: "Appliance", plumbing: "Plumbing", fireplace: "Fireplace", "half wall": "Half wall", railing: "Railing", porch: "Porch", patio: "Patio", deck: "Deck", driveway: "Driveway", walk: "Walk", bed: "Bed",
   deciduous: "Tree", evergreen: "Evergreen tree", backflow: "Backflow preventer", "valve box": "Valve box", controller: "Sprinkler controller", "gas meter": "Gas meter",
   "attic vent": "Attic vent", pipe: "Roof vent", chimney: "Chimney", "litter box": "Litter box", "air purifier": "Air purifier",
-  "electric meter": "Electric meter",
+  "electric meter": "Electric meter", floodlight: "Floodlight",
 };
-const MODEL_GROUPS = ["Doors and windows", "Vents", "Appliances", "Plumbing", "Fireplaces", "Half walls", "Railings", "Closets", "Steps", "Roof", "Yard", "Sprinklers"];
+const MODEL_GROUPS = ["Doors and windows", "Vents", "Appliances", "Lights", "Plumbing", "Fireplaces", "Half walls", "Railings", "Closets", "Steps", "Roof", "Yard", "Sprinklers"];
 // Each side of a plan as a line: the axis it runs along, where it is across
 // that axis, which way is inward (k), and where it starts and ends.
 /** @type {Record<Side, (p: Rect) => SideLine>} */
@@ -704,8 +705,8 @@ function modelScene({ rooms, areas, details: given, wall = MODEL_WALL, colors })
       if (o.place === c.place && o.wall === c.door && o.kind === "door" && o.s0 >= lo - 1e-6 && o.s1 <= hi + 1e-6) o.closet = c;
     }
   }
-  const fixtures = details.fixtures.flatMap((f, i) => inRoom(f, i, "fixture", MODEL_KINDS[f.kind], /** @type {Partial<Record<Fixture["kind"], string>>} */ ({ vent: "Vents", "attic vent": "Vents", plumbing: "Plumbing", "gas meter": "Plumbing", fireplace: "Fireplaces", "half wall": "Half walls", railing: "Railings", backflow: "Sprinklers", "valve box": "Sprinklers", controller: "Sprinklers" })[f.kind] ?? "Appliances"));
-  for (const f of fixtures) if (f.kind === "attic vent") f.item.whole = true; // high on the wall, shown with the roof
+  const fixtures = details.fixtures.flatMap((f, i) => inRoom(f, i, "fixture", MODEL_KINDS[f.kind], /** @type {Partial<Record<Fixture["kind"], string>>} */ ({ vent: "Vents", "attic vent": "Vents", plumbing: "Plumbing", "gas meter": "Plumbing", fireplace: "Fireplaces", "half wall": "Half walls", railing: "Railings", backflow: "Sprinklers", "valve box": "Sprinklers", controller: "Sprinklers", floodlight: "Lights" })[f.kind] ?? "Appliances"));
+  for (const f of fixtures) if (f.kind === "attic vent" || f.kind === "floodlight") f.item.whole = true; // high on the wall, shown with the roof
   /**
    * @param {string} key @param {{name: string, known: boolean}} thing @param {string} kind @param {string | null} group
    * @param {number[]} bbox @param {Partial<Item>} [more]
@@ -2370,8 +2371,8 @@ function backflow(mesh, C, f) {
 // preventer is pipes, and a valve box is sunk in the ground, its lid just over it. A gas meter is its box on its
 // riser, a pipe up out of the ground under its middle, its foot sunk so it's not in the ground's plane, and its top
 // inside the box. An attic vent is its box with its slats (atticVent), a litter box its base and globe
-// (litterBox), an air purifier a round tower (airPurifier), and an electric meter its socket and glass
-// (electricMeter).
+// (litterBox), an air purifier a round tower (airPurifier), an electric meter its socket and glass
+// (electricMeter), and a floodlight its plate, heads and sensor (floodlight).
 // A register set in the corner of its floor and the wall it stands against, its grille sloping from the floor out
 // in the room up to the wall, as high as its height.
 /** @param {Mesh} mesh @param {ModelColors} C @param {SceneFixture} f */
@@ -2533,8 +2534,46 @@ function electricMeter(mesh, C, f) {
   limb(mesh, at(socket - out * 0.01), at(face), r, r, C.glass, f.item.id, 16);
 }
 
+// A floodlight: a round plate on the house's wall, from just inside it; two heads on short arms out from the plate, each
+// a shade widening toward its bulb, aimed down and apart, the bulb's face standing just out from the shade's end; and
+// a motion sensor hung under the plate, its lens on its face. All of it stays in the fixture's box.
+/** @param {Mesh} mesh @param {ModelColors} C @param {SceneFixture} f */
+function floodlight(mesh, C, f) {
+  const faces = f.faces ?? "front";
+  const side = faces === "left" || faces === "right"; // it faces along x, so its wall runs along y
+  const [wide, deep, tall] = [side ? f.y1 - f.y0 : f.x1 - f.x0, side ? f.x1 - f.x0 : f.y1 - f.y0, f.z1 - f.z0];
+  const [color, id] = [C[f.finish] ?? C.white, f.item.id];
+  // A point s across it from its middle and d out from the wall, as shares of its width and depth, k of the way up it.
+  /** @param {number} s @param {number} d @param {number} k @returns {Vec} */
+  const at = (s, d, k) => {
+    const [along, z] = [(side ? f.y0 + f.y1 : f.x0 + f.x1) / 2 + s * wide, f.z0 + k * tall];
+    const out = { left: f.x1 - d * deep, right: f.x0 + d * deep, back: f.y1 - d * deep, front: f.y0 + d * deep }[faces];
+    return side ? [out, along, z] : [along, out, z];
+  };
+  const plate = Math.min(0.17 * wide, 0.28 * tall);
+  limb(mesh, at(0, -0.02, 0.65), at(0, 0.2, 0.65), plate, plate, color, id, 16);
+  const r = Math.min(0.15 * wide, 0.25 * tall);
+  for (const s of [-1, 1]) {
+    const [neck, end] = [at(s * 0.2, 0.32, 0.74), at(s * 0.34, 0.8, 0.32)];
+    /** @param {number} t */
+    const along = (t) => neck.map((c, i) => c + t * (end[i] - c));
+    limb(mesh, at(s * 0.08, 0.15, 0.68), along(0.08), 0.04, 0.04, color, id);
+    limb(mesh, neck, end, 0.45 * r, r, color, id, 16);
+    limb(mesh, along(0.95), along(1.02), 0.85 * r, 0.85 * r, C.glass, id, 16);
+  }
+  limb(mesh, at(0, 0.12, 0.5), at(0, 0.25, 0.15), 0.04, 0.04, color, id);
+  /** @param {Vec} a @param {Vec} b @param {RGB} c */
+  const block = (a, b, c) => box(mesh, a.map((v, i) => Math.min(v, b[i])), a.map((v, i) => Math.max(v, b[i])), c, id);
+  block(at(-0.09, 0.1, 0), at(0.09, 0.5, 0.24), color);
+  block(at(-0.07, 0.45, 0.05), at(0.07, 0.53, 0.19), C.glass);
+}
+
 /** @param {Mesh} mesh @param {ModelColors} C @param {SceneFixture} f */
 function fixture(mesh, C, f) {
+  if (f.kind === "floodlight") {
+    floodlight(mesh, C, f);
+    return;
+  }
   if (f.kind === "electric meter") {
     electricMeter(mesh, C, f);
     return;
