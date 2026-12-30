@@ -447,7 +447,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _static(self, name: str, content_type: str) -> None:
         # Read on every request, so edits to the page show up on reload.
-        self._send(resources.files(__package__).joinpath("web", name).read_bytes(), content_type)
+        body = resources.files(__package__).joinpath("web", name).read_bytes()
+        # Kept, but checked each time, so an edit shows at once: Firefox saves no icon for a bookmark that's no-store.
+        self._send(body, content_type, cache="no-cache")
 
     def _sensors(self) -> dict:
         if self.server.refresh:
@@ -508,12 +510,12 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, value: object, status: int = HTTPStatus.OK) -> None:
         self._send(json.dumps(value).encode(), "application/json", status)
 
-    def _send(self, body: bytes, content_type: str, status: int = HTTPStatus.OK) -> None:
+    def _send(self, body: bytes, content_type: str, status: int = HTTPStatus.OK, cache: str = "no-store") -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache)
         self.end_headers()
         self.wfile.write(body)
 
