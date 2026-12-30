@@ -97,6 +97,16 @@ class ServerTest(unittest.TestCase):
             self.assertTrue(content_type.startswith(kind), content_type)
             self.assertGreater(len(body), 100)
 
+    def test_a_browser_may_keep_the_page_but_not_the_readings(self):
+        # Firefox shows a bookmark no icon if the icon came no-store.
+        for path, cache in [("/", "no-cache"), ("/logo.svg", "no-cache"), ("/api/sensors", "no-store")]:
+            conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+            conn.request("GET", path)
+            response = conn.getresponse()
+            response.read()
+            conn.close()
+            self.assertEqual(response.getheader("Cache-Control"), cache, path)
+
     def test_the_logo_is_well_formed(self):
         # A browser reads an SVG image as XML, strictly: one that isn't well formed, as with "--" in a comment, shows
         # nothing at all.
